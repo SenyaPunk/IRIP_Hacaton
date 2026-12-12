@@ -21,6 +21,7 @@ except ImportError:
 
 from app.config import (
     CV_DETECTOR_MODE,
+    MAX_CAMERA_PIXELS,
     ONNX_MODEL_PATH,
     PERSON_CONF_THRESHOLD,
     PERSON_IOU_THRESHOLD,
@@ -28,6 +29,7 @@ from app.config import (
     YOLO_MODEL_NAME,
 )
 from app.database import get_canteen, update_canteen_occupancy
+from app.models import CameraTestOut, PersonBox
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +68,7 @@ def _nms_xyxy(boxes: np.ndarray, scores: np.ndarray, iou_thresh: float) -> list[
     return keep
 
 
-def _letterbox_rgb(img_rgb: np.ndarray, target_size: int) -> np.ndarray:
+def _letterbox_rgb(img_rgb: np.ndarray, target_size: int) -> tuple[np.ndarray, int, int, int, int]:
     """
     Масштабирует RGB-изображение с сохранением пропорций в квадрат target_size x target_size
     (стандартный YOLO letterbox с серой рамкой 114, 114, 114).
@@ -86,7 +88,7 @@ def _letterbox_rgb(img_rgb: np.ndarray, target_size: int) -> np.ndarray:
     pad_y = (target_size - new_h) // 2
     pad_x = (target_size - new_w) // 2
     canvas[pad_y : pad_y + new_h, pad_x : pad_x + new_w] = resized
-    return canvas
+    return canvas, pad_x, pad_y, new_w, new_h
 
 
 class PeopleDetector:
@@ -170,14 +172,14 @@ class PeopleDetector:
         self._ensure_init()
         return self._backend_name
 
-    def _count_onnx_rgb(self, frame_rgb: np.ndarray) -> int:
+    def _detect_onnx_rgb(self, frame_rgb: np.ndarray) -> list[PersonBox]:
         assert self._ort_session is not None and self._ort_input_name is not None
         h, w = frame_rgb.shape[:2]
 
         # Для широких/крупных фото залов используем 960px (лучше видит дальних и сидящих людей),
         # для небольших кадров — 640px (быстрее).
         target = 960 if (self._ort_dynamic and max(h, w) >= 1000) else 640
-        boxed = _letterbox_rgb(frame_rgb, target)
+        boxed, pad_x, pad_y, new_w, new_h = _letterbox_rgb(frame_rgb, target)
         blob = np.ascontiguousarray(boxed.transpose(2, 0, 1), dtype=np.float32) / 255.0
         blob = np.expand_dims(blob, axis=0)
 
@@ -199,7 +201,7 @@ class PeopleDetector:
         # Берём только те боксы, где главный класс — person (0) и уверенность >= порога
         mask = (top_classes == 0) & (person_scores >= PERSON_CONF_THRESHOLD)
         if not np.any(mask):
-            return 0
+            return []
 
         sel_boxes = preds[mask, :4]  # cx, cy, w, h
         sel_scores = person_scores[mask]
@@ -213,7 +215,30 @@ class PeopleDetector:
         sel_scores = sel_scores[valid_size]
 
         keep = _nms_xyxy(xyxy, sel_scores, PERSON_IOU_THRESHOLD)
-        return len(keep)
+        # Возвращаем координаты в системе исходного кадра без полей letterbox.
+        coords = (xyxy[keep] - [pad_x, pad_y, pad_x, pad_y]) / [new_w, new_h, new_w, new_h]
+        return [
+            PersonBox(x=x1, y=y1, w=x2 - x1, h=y2 - y1, confidence=score)
+            for (x1, y1, x2, y2), score in zip(np.clip(coords, 0, 1), sel_scores[keep])
+            if x2 > x1 and y2 > y1
+        ]
+
+    def preview_camera_frame(self, data: bytes) -> CameraTestOut:
+        """Анализ одного JPEG без изменения данных точки питания."""
+        try:
+            with Image.open(io.BytesIO(data), formats=("JPEG",)) as image:
+                if image.width * image.height > MAX_CAMERA_PIXELS:
+                    raise ValueError("Разрешение кадра превышает 1920 × 1080 пикселей.")
+                frame = np.asarray(ImageOps.exif_transpose(image).convert("RGB"))
+        except (OSError, Image.DecompressionBombError, SyntaxError) as exc:
+            raise ValueError("Не удалось прочитать кадр JPEG.") from exc
+
+        self._ensure_init()
+        if self._ort_session is not None:
+            boxes = self._detect_onnx_rgb(frame)
+            return CameraTestOut(count=len(boxes), detector=self._backend_name, boxes=boxes)
+        count, backend = self.count_in_frame_rgb(frame)
+        return CameraTestOut(count=count, detector=backend, boxes=[])
 
     def count_in_frame_rgb(self, frame_rgb: np.ndarray) -> tuple[int, str]:
         """Возвращает (количество людей в RGB-кадре, имя детектора)."""
@@ -222,7 +247,7 @@ class PeopleDetector:
             raise ValueError("Пустой или повреждённый кадр изображения")
 
         if self._ort_session is not None:
-            return self._count_onnx_rgb(frame_rgb), self._backend_name
+            return len(self._detect_onnx_rgb(frame_rgb)), self._backend_name
 
         if self._yolo_model is not None:
             frame_bgr = frame_rgb[:, :, ::-1]
