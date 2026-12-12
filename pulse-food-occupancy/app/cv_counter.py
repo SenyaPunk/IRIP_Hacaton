@@ -4,6 +4,8 @@ import os
 import random
 import tempfile
 import threading
+from collections import deque
+from statistics import median
 from typing import Optional
 
 import numpy as np
@@ -37,6 +39,12 @@ PRIVACY_NOTE = (
     "Персональные данные и лица не распознаются. "
     "Кадры обработаны в памяти и удалены; в базу записано только число людей."
 )
+# Доля кадра, ниже которой фигуру дополнительно ищем на увеличенных фрагментах.
+DETAIL_MAX_BOX_AREA = 0.02
+DETAIL_EDGE_MARGIN = 0.015
+OVERVIEW_SIZE = 640
+FRAME_SIZE = 1120
+DETAIL_TILE_SIZE = 704
 
 
 def _nms_xyxy(boxes: np.ndarray, scores: np.ndarray, iou_thresh: float) -> list[int]:
@@ -63,32 +71,64 @@ def _nms_xyxy(boxes: np.ndarray, scores: np.ndarray, iou_thresh: float) -> list[
         yy2 = np.minimum(y2[i], y2[rest])
         inter = np.maximum(0.0, xx2 - xx1) * np.maximum(0.0, yy2 - yy1)
         union = areas[i] + areas[rest] - inter
-        iou = np.where(union > 0.0, inter / union, 0.0)
+        iou = np.divide(inter, union, out=np.zeros_like(inter), where=union > 0.0)
         order = rest[iou <= iou_thresh]
     return keep
 
 
-def _letterbox_rgb(img_rgb: np.ndarray, target_size: int) -> tuple[np.ndarray, int, int, int, int]:
-    """
-    Масштабирует RGB-изображение с сохранением пропорций в квадрат target_size x target_size
-    (стандартный YOLO letterbox с серой рамкой 114, 114, 114).
-    """
+def _letterbox_rgb(
+    img_rgb: np.ndarray, target: int, input_hw: tuple[int | None, int | None],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Масштабирует кадр без искажений. Для динамической модели дополняет до шага 32."""
     h, w = img_rgb.shape[:2]
-    scale = min(target_size / float(h), target_size / float(w))
+    input_h, input_w = input_hw
+    scale = min((input_h or target) / h, (input_w or target) / w)
     new_w = max(1, int(round(w * scale)))
     new_h = max(1, int(round(h * scale)))
 
-    if cv2 is not None:
-        resized = cv2.resize(img_rgb, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
-    else:
-        pil_img = Image.fromarray(img_rgb)
-        resized = np.asarray(pil_img.resize((new_w, new_h), Image.Resampling.BILINEAR))
+    # Одинаковая подготовка входа ONNX независимо от наличия OpenCV для видеопотока.
+    resized = img_rgb
+    if (new_w, new_h) != (w, h):
+        resized = np.asarray(Image.fromarray(img_rgb).resize((new_w, new_h), Image.Resampling.BILINEAR))
 
-    canvas = np.full((target_size, target_size, 3), 114, dtype=np.uint8)
-    pad_y = (target_size - new_h) // 2
-    pad_x = (target_size - new_w) // 2
+    canvas_h = input_h or ((new_h + 31) // 32) * 32
+    canvas_w = input_w or ((new_w + 31) // 32) * 32
+    canvas = np.full((canvas_h, canvas_w, 3), 114, dtype=np.uint8)
+    pad_y = (canvas_h - new_h) // 2
+    pad_x = (canvas_w - new_w) // 2
     canvas[pad_y : pad_y + new_h, pad_x : pad_x + new_w] = resized
-    return canvas, pad_x, pad_y, new_w, new_h
+    return canvas, np.array([pad_x, pad_y, pad_x, pad_y]), np.array([new_w, new_h, new_w, new_h])
+
+
+def _merge_crop_boxes(full_frame: np.ndarray, crops: np.ndarray) -> np.ndarray:
+    """Объединяет совпадающие рамки между масштабами и отбрасывает слабые дубли частей тела."""
+    accepted = list(full_frame)
+    for candidate in sorted(crops, key=lambda row: row[4], reverse=True):
+        bounds = candidate[:4]
+        if accepted:
+            accepted_boxes = np.asarray(accepted)
+            others = accepted_boxes[:, :4]
+            size = bounds[2:] - bounds[:2]
+            other_sizes = others[:, 2:] - others[:, :2]
+            overlap = np.maximum(
+                0, np.minimum(bounds[2:], others[:, 2:]) - np.maximum(bounds[:2], others[:, :2])
+            )
+            inter = overlap.prod(axis=1)
+            area, other_areas = size.prod(), other_sizes.prod(axis=1)
+            iou = inter / (area + other_areas - inter)
+            center_delta = np.abs((bounds[:2] + bounds[2:] - others[:, :2] - others[:, 2:]) / 2)
+            same_center = np.all(center_delta <= np.minimum(size, other_sizes) * 0.35, axis=1)
+            contained = inter / np.minimum(area, other_areas) >= 0.75
+            similar_width = np.minimum(size[0], other_sizes[:, 0]) / np.maximum(size[0], other_sizes[:, 0]) >= 0.65
+            same_column = center_delta[:, 0] <= np.minimum(size[0], other_sizes[:, 0]) * 0.25
+            weaker_part = (
+                (candidate[4] < 0.45) & (accepted_boxes[:, 4] - candidate[4] >= 0.10)
+                & similar_width & same_column & contained
+            )
+            if np.any((iou > PERSON_IOU_THRESHOLD) | (same_center & contained) | weaker_part):
+                continue
+        accepted.append(candidate)
+    return np.asarray(accepted).reshape(-1, 5)
 
 
 class PeopleDetector:
@@ -106,7 +146,7 @@ class PeopleDetector:
         self._lock = threading.Lock()
         self._ort_session = None
         self._ort_input_name: Optional[str] = None
-        self._ort_dynamic: bool = True
+        self._ort_input_hw: tuple[int | None, int | None] = (None, None)
         self._yolo_model = None
         self._hog = None
         self._backend_name = "uninitialized"
@@ -130,9 +170,13 @@ class PeopleDetector:
                         providers=["CPUExecutionProvider"],
                     )
                     inp = sess.get_inputs()[0]
+                    height, width = inp.shape[2:4]
                     self._ort_session = sess
                     self._ort_input_name = inp.name
-                    self._ort_dynamic = isinstance(inp.shape[2], str) or isinstance(inp.shape[3], str)
+                    self._ort_input_hw = (
+                        height if isinstance(height, int) else None,
+                        width if isinstance(width, int) else None,
+                    )
                     self._backend_name = f"onnx:{ONNX_MODEL_PATH.name}"
                     self._initialized = True
                     logger.info("CV detector initialized: %s", self._backend_name)
@@ -172,15 +216,13 @@ class PeopleDetector:
         self._ensure_init()
         return self._backend_name
 
-    def _detect_onnx_rgb(self, frame_rgb: np.ndarray) -> list[PersonBox]:
+    def _onnx_pass(
+        self, frame_rgb: np.ndarray, target: int, threshold: float, *, min_side: int = 0,
+    ) -> np.ndarray:
         assert self._ort_session is not None and self._ort_input_name is not None
-        h, w = frame_rgb.shape[:2]
-
-        # Для широких/крупных фото залов используем 960px (лучше видит дальних и сидящих людей),
-        # для небольших кадров — 640px (быстрее).
-        target = 960 if (self._ort_dynamic and max(h, w) >= 1000) else 640
-        boxed, pad_x, pad_y, new_w, new_h = _letterbox_rgb(frame_rgb, target)
-        blob = np.ascontiguousarray(boxed.transpose(2, 0, 1), dtype=np.float32) / 255.0
+        boxed, padding, size = _letterbox_rgb(frame_rgb, target, self._ort_input_hw)
+        blob = np.ascontiguousarray(boxed.transpose(2, 0, 1), dtype=np.float32)
+        blob *= 1.0 / 255.0
         blob = np.expand_dims(blob, axis=0)
 
         with self._lock:
@@ -194,33 +236,74 @@ class PeopleDetector:
         else:
             preds = raw
 
-        class_scores = preds[:, 4:]
-        person_scores = class_scores[:, 0]
-        top_classes = np.argmax(class_scores, axis=1)
-
-        # Берём только те боксы, где главный класс — person (0) и уверенность >= порога
-        mask = (top_classes == 0) & (person_scores >= PERSON_CONF_THRESHOLD)
-        if not np.any(mask):
-            return []
-
-        sel_boxes = preds[mask, :4]  # cx, cy, w, h
-        sel_scores = person_scores[mask]
+        candidates = preds[preds[:, 4] >= threshold]
+        valid = np.isfinite(candidates[:, :5]).all(axis=1)
+        if min_side:
+            valid &= (candidates[:, 2] >= min_side) & (candidates[:, 3] >= min_side)
+        people = candidates[valid & (np.argmax(candidates[:, 4:], axis=1) == 0)]
+        sel_boxes = people[:, :4]  # cx, cy, w, h
+        sel_scores = people[:, 4]
 
         cx, cy, bw, bh = sel_boxes[:, 0], sel_boxes[:, 1], sel_boxes[:, 2], sel_boxes[:, 3]
         xyxy = np.stack([cx - bw / 2.0, cy - bh / 2.0, cx + bw / 2.0, cy + bh / 2.0], axis=1)
 
-        # Отбрасываем микро-шум (< 12x12 px в масштабе target)
-        valid_size = (bw >= 12.0) & (bh >= 12.0)
-        xyxy = xyxy[valid_size]
-        sel_scores = sel_scores[valid_size]
+        coords = np.clip((xyxy - padding) / size, 0, 1)
+        valid = np.all(coords[:, 2:] > coords[:, :2], axis=1)
+        coords, scores = coords[valid], sel_scores[valid]
+        keep = _nms_xyxy(coords, scores, PERSON_IOU_THRESHOLD)
+        return np.column_stack((coords[keep], scores[keep]))
 
-        keep = _nms_xyxy(xyxy, sel_scores, PERSON_IOU_THRESHOLD)
-        # Возвращаем координаты в системе исходного кадра без полей letterbox.
-        coords = (xyxy[keep] - [pad_x, pad_y, pad_x, pad_y]) / [new_w, new_h, new_w, new_h]
+    def _detect_onnx_rgb(self, frame_rgb: np.ndarray) -> list[PersonBox]:
+        h, w = frame_rgb.shape[:2]
+        longest = max(h, w)
+        target = OVERVIEW_SIZE if longest < 640 else (960 if longest <= 960 else FRAME_SIZE)
+        detections = self._onnx_pass(frame_rgb, target, PERSON_CONF_THRESHOLD)
+
+        crop_threshold = max(PERSON_CONF_THRESHOLD, 0.36)
+        if target > OVERVIEW_SIZE:
+            # На меньшем масштабе человек у камеры помещается в поле зрения модели целиком.
+            # Оставляем его рамку с общего плана, а зум используем для небольших фигур.
+            overview = self._onnx_pass(frame_rgb, OVERVIEW_SIZE, max(PERSON_CONF_THRESHOLD, 0.42))
+            overview_area = np.prod(overview[:, 2:4] - overview[:, :2], axis=1)
+            near = overview[overview_area > DETAIL_MAX_BOX_AREA]
+
+            at_edge = np.any(detections[:, :2] < DETAIL_EDGE_MARGIN, axis=1) | np.any(
+                detections[:, 2:4] > 1 - DETAIL_EDGE_MARGIN, axis=1
+            )
+            areas = np.prod(detections[:, 2:4] - detections[:, :2], axis=1)
+            confident_near = detections[:, 4] >= max(PERSON_CONF_THRESHOLD, 0.70)
+            credible_far = (areas <= DETAIL_MAX_BOX_AREA) & (~at_edge | (detections[:, 4] >= crop_threshold))
+            detections = _merge_crop_boxes(near, detections[confident_near | credible_far])
+
+        if longest >= 720 and min(h, w) >= 400:
+            # Перекрывающиеся фрагменты увеличивают мелкие фигуры в дальних рядах.
+            # Рамки, обрезанные внутренним краем, оставляем соседнему фрагменту.
+            tile_h, tile_w = round(h * 0.62), round(w * 0.62)
+            tiles = []
+            for y in (0, h - tile_h):
+                for x in (0, w - tile_w):
+                    tile = frame_rgb[y : y + tile_h, x : x + tile_w]
+                    boxes = self._onnx_pass(tile, DETAIL_TILE_SIZE, crop_threshold)
+                    inside = np.ones(len(boxes), dtype=bool)
+                    if x > 0:
+                        inside &= boxes[:, 0] > DETAIL_EDGE_MARGIN
+                    if y > 0:
+                        inside &= boxes[:, 1] > DETAIL_EDGE_MARGIN
+                    if x + tile_w < w:
+                        inside &= boxes[:, 2] < 1 - DETAIL_EDGE_MARGIN
+                    if y + tile_h < h:
+                        inside &= boxes[:, 3] < 1 - DETAIL_EDGE_MARGIN
+                    boxes = boxes[inside]
+                    boxes[:, :4] = (
+                        boxes[:, :4] * [tile_w, tile_h, tile_w, tile_h] + [x, y, x, y]
+                    ) / [w, h, w, h]
+                    areas = np.prod(boxes[:, 2:4] - boxes[:, :2], axis=1)
+                    tiles.append(boxes[areas <= DETAIL_MAX_BOX_AREA])
+            detections = _merge_crop_boxes(detections, np.concatenate(tiles))
+
         return [
             PersonBox(x=x1, y=y1, w=x2 - x1, h=y2 - y1, confidence=score)
-            for (x1, y1, x2, y2), score in zip(np.clip(coords, 0, 1), sel_scores[keep])
-            if x2 > x1 and y2 > y1
+            for x1, y1, x2, y2, score in detections
         ]
 
     def preview_camera_frame(self, data: bytes) -> CameraTestOut:
@@ -240,14 +323,19 @@ class PeopleDetector:
         count, backend = self.count_in_frame_rgb(frame)
         return CameraTestOut(count=count, detector=backend, boxes=[])
 
-    def count_in_frame_rgb(self, frame_rgb: np.ndarray) -> tuple[int, str]:
+    def count_in_frame_rgb(self, frame_rgb: np.ndarray, *, live: bool = False) -> tuple[int, str]:
         """Возвращает (количество людей в RGB-кадре, имя детектора)."""
         self._ensure_init()
         if frame_rgb is None or frame_rgb.size == 0:
             raise ValueError("Пустой или повреждённый кадр изображения")
 
         if self._ort_session is not None:
-            return len(self._detect_onnx_rgb(frame_rgb)), self._backend_name
+            if live:
+                return len(self._detect_onnx_rgb(frame_rgb)), self._backend_name
+            # Для загрузок оператора сохраняем один проход на кадр и отсечение мелкого шума.
+            target = 960 if max(frame_rgb.shape[:2]) >= 1000 else 640
+            detections = self._onnx_pass(frame_rgb, target, PERSON_CONF_THRESHOLD, min_side=12)
+            return len(detections), self._backend_name
 
         if self._yolo_model is not None:
             frame_bgr = frame_rgb[:, :, ::-1]
@@ -293,12 +381,12 @@ class PeopleDetector:
             "или установите ultralytics / opencv-python-headless."
         )
 
-    def count_in_frame(self, frame_bgr: np.ndarray) -> tuple[int, str]:
+    def count_in_frame(self, frame_bgr: np.ndarray, *, live: bool = False) -> tuple[int, str]:
         """Совместимость с OpenCV BGR-кадрами (веб-камера / видео)."""
         if frame_bgr is None or frame_bgr.size == 0:
             raise ValueError("Пустой или повреждённый кадр изображения")
         frame_rgb = frame_bgr[:, :, ::-1]
-        return self.count_in_frame_rgb(frame_rgb)
+        return self.count_in_frame_rgb(frame_rgb, live=live)
 
     def count_image_bytes(self, data: bytes) -> tuple[int, int, str]:
         """
@@ -500,21 +588,34 @@ class CameraStreamManager:
     def _run_camera_loop(self, canteen_id: int, source: int | str, stop_event: threading.Event) -> None:
         assert cv2 is not None
         cap = cv2.VideoCapture(source)
+        recent_counts: deque[int] = deque(maxlen=3)
         try:
+            if cap.isOpened():
+                if isinstance(source, int):
+                    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+                    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             while not stop_event.is_set() and cap.isOpened():
                 ok, frame = cap.read()
                 if not ok or frame is None:
+                    recent_counts.clear()
                     stop_event.wait(STREAM_UPDATE_INTERVAL_SEC)
                     continue
                 try:
-                    count, backend = self._detector.count_in_frame(frame)
+                    count, backend = self._detector.count_in_frame(frame, live=True)
+                    if stop_event.is_set():
+                        break
+                    if not recent_counts:
+                        recent_counts.extend((count, count))
+                    recent_counts.append(count)
                     update_canteen_occupancy(
                         canteen_id,
-                        count,
+                        int(median(recent_counts)),
                         source=f"live_{backend}",
                         record_log=True,
                     )
                 except Exception as exc:
+                    recent_counts.clear()
                     logger.warning("Frame count error for canteen %s: %s", canteen_id, exc)
                 stop_event.wait(STREAM_UPDATE_INTERVAL_SEC)
         finally:

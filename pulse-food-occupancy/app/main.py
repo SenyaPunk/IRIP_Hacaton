@@ -285,9 +285,9 @@ async def api_count_from_media(
 
     try:
         if ext in ALLOWED_IMAGE_EXTS:
-            raw_count, frames, backend = detector.count_image_bytes(data)
+            raw_count, frames, backend = await run_in_threadpool(detector.count_image_bytes, data)
         else:
-            raw_count, frames, backend = detector.count_video_bytes(data, suffix=ext)
+            raw_count, frames, backend = await run_in_threadpool(detector.count_video_bytes, data, suffix=ext)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
