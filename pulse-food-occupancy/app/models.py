@@ -102,6 +102,22 @@ class DetectionResultOut(BaseModel):
     updated_at: str
 
 
+class PersonBox(BaseModel):
+    """Доли ширины и высоты кадра. Начало координат в левом верхнем углу."""
+
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    w: float = Field(gt=0, le=1)
+    h: float = Field(gt=0, le=1)
+    confidence: float = Field(ge=0, le=1)
+
+
+class CameraTestOut(BaseModel):
+    count: int = Field(ge=0)
+    detector: str
+    boxes: list[PersonBox]
+
+
 class ForecastHourPoint(BaseModel):
     hour: int
     label: str

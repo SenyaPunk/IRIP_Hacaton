@@ -3,13 +3,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile, status
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import UploadFile as FormFile
 
+from app import config
 from app.auth import _extract_token, require_staff, require_user
-from app.config import MAX_UPLOAD_BYTES
 from app.cv_counter import PRIVACY_NOTE, detector, stream_manager
 from app.database import (
     authenticate_user,
@@ -24,6 +26,7 @@ from app.database import (
 )
 from app.forecast import build_forecast
 from app.models import (
+    CameraTestOut,
     CampusOut,
     CanteenCreateRequest,
     CanteenOut,
@@ -74,6 +77,8 @@ if STATIC_DIR.exists():
 
 
 @app.get("/", include_in_schema=False)
+@app.get("/services", include_in_schema=False)
+@app.get("/services/food", include_in_schema=False)
 def serve_index():
     index_file = STATIC_DIR / "index.html"
     if not index_file.exists():
@@ -81,14 +86,51 @@ def serve_index():
     return FileResponse(str(index_file))
 
 
+def _camera_test_allowed(request: Request) -> bool:
+    if not config.CAMERA_TEST_ENABLED or request.client is None:
+        return False
+    local = request.client.host in {"127.0.0.1", "::1"} and request.url.hostname in {
+        "localhost", "127.0.0.1", "::1"
+    }
+    test_client = request.client.host == "testclient" and request.url.hostname == "testserver"
+    origin = request.headers.get("origin")
+    return (local or test_client) and (origin is None or origin == f"{request.url.scheme}://{request.url.netloc}")
+
+
 @app.get("/api/health")
-def health():
+def health(request: Request):
     return {
         "status": "ok",
         "detector": detector.backend_name,
         "active_streams": sorted(stream_manager.active_ids()),
         "privacy": PRIVACY_NOTE,
+        "camera_test_enabled": _camera_test_allowed(request),
     }
+
+
+@app.post("/api/camera-test/count", response_model=CameraTestOut, include_in_schema=False)
+async def camera_test_count(request: Request):
+    """Локальный тест без записи в БД. Ожидается один JPEG в multipart-поле file."""
+    if not _camera_test_allowed(request):
+        raise HTTPException(status_code=404, detail="Проверка камеры недоступна.")
+
+    # Ограничиваем весь запрос до разбора формы, чтобы Starlette не переносил кадр на диск.
+    try:
+        length = int(request.headers.get("content-length", ""))
+    except ValueError:
+        raise HTTPException(status_code=411, detail="Не указан размер кадра.")
+    if length > config.MAX_CAMERA_REQUEST_BYTES:
+        raise HTTPException(status_code=413, detail="Размер запроса с кадром превышает 1 МБ.")
+    async with request.form(max_files=1, max_fields=0) as form:
+        frame = form.get("file")
+        if not isinstance(frame, FormFile) or frame.content_type != "image/jpeg":
+            raise HTTPException(status_code=415, detail="Передайте один кадр JPEG в поле file.")
+        data = await frame.read()
+
+    try:
+        return await run_in_threadpool(detector.preview_camera_frame, data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # ============================ АВТОРИЗАЦИЯ ============================
@@ -235,10 +277,10 @@ async def api_count_from_media(
     data = await file.read()
     if not data:
         raise HTTPException(status_code=400, detail="Загруженный файл пуст.")
-    if len(data) > MAX_UPLOAD_BYTES:
+    if len(data) > config.MAX_UPLOAD_BYTES:
         raise HTTPException(
             status_code=413,
-            detail=f"Файл слишком большой (максимум {MAX_UPLOAD_BYTES // (1024 * 1024)} МБ).",
+            detail=f"Файл слишком большой (максимум {config.MAX_UPLOAD_BYTES // (1024 * 1024)} МБ).",
         )
 
     try:

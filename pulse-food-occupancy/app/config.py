@@ -24,6 +24,11 @@ MIN_CAPACITY = 1
 MAX_CAPACITY = 2000
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB для тестового видео/фото
 
+# Локальная проверка камеры. Отключение скрывает кнопку и закрывает обработчик.
+CAMERA_TEST_ENABLED = os.getenv("CAMERA_TEST_ENABLED", "1").strip().lower() in {"1", "true", "yes", "on"}
+MAX_CAMERA_REQUEST_BYTES = 1024 * 1024
+MAX_CAMERA_PIXELS = 1920 * 1080
+
 # Выбор детектора: auto (ONNX YOLO11s -> ultralytics YOLO -> OpenCV HOG), onnx, yolo, hog
 CV_DETECTOR_MODE = os.getenv("CV_DETECTOR_MODE", "auto").lower()
 ONNX_MODEL_PATH = Path(os.getenv("ONNX_MODEL_PATH", str(MODELS_DIR / "yolo11s.onnx")))
