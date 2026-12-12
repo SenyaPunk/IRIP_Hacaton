@@ -1,10 +1,16 @@
 // Локальная проверка не привязана к выбранной столовой.
+import { createLiveCountFilter } from './camera-count.js';
+
+const LIVE_SAMPLE_INTERVAL_MS = 220;
+const LIVE_BOX_MAX_AGE_MS = 500;
+const MAX_FRAME_EDGE = 1280;
+const FAST_LIVE_EDGE = 704; // Ниже порога обработки четырёх фрагментов на сервере.
 const dialog = document.getElementById('cameraDialog');
 const part = name => dialog.querySelector('#camera' + name);
 const video = part('Video'), still = part('Still'), stage = part('Stage'), boxes = part('Boxes');
 const count = part('Count'), status = part('Status'), file = part('File');
 const flip = part('Flip'), toggle = part('Toggle');
-let session, usingCamera = false;
+let session, boxExpiry, usingCamera = false;
 
 const release = stream => stream?.getTracks().forEach(track => track.stop());
 function stop(message = 'Камера выключена') {
@@ -14,9 +20,9 @@ function stop(message = 'Камера выключена') {
   release(video.srcObject);
   video.srcObject = null;
   flip.onclick = null;
-  if (still.src) URL.revokeObjectURL(still.src);
-  still.removeAttribute('src');
+  still.width = still.height = 1;
   video.hidden = still.hidden = flip.hidden = true;
+  clearTimeout(boxExpiry);
   boxes.replaceChildren();
   count.textContent = '—';
   status.textContent = message;
@@ -42,22 +48,28 @@ async function analyze(source, signal, mirror = false) {
   const live = source === video;
   const frame = document.createElement('canvas');
   const context = frame.getContext('2d');
+  const encode = quality => new Promise(done => frame.toBlob(done, 'image/jpeg', quality));
+  const filterCount = createLiveCountFilter();
+  let maxEdge = MAX_FRAME_EDGE;
+  let lateFrames = 0;
   while (!signal.aborted && dialog.open) {
     const width = live ? video.videoWidth : source.width;
     const height = live ? video.videoHeight : source.height;
     if (!width || !height) throw new Error('Не удалось получить кадр.');
-    const scale = Math.min(1, 960 / Math.max(width, height));
-    frame.width = Math.max(1, Math.round(width * scale));
-    frame.height = Math.max(1, Math.round(height * scale));
-    stage.style.aspectRatio = `${frame.width} / ${frame.height}`;
+    const scale = Math.min(1, maxEdge / Math.max(width, height));
+    const frameWidth = Math.max(1, Math.round(width * scale));
+    const frameHeight = Math.max(1, Math.round(height * scale));
+    if (frame.width !== frameWidth || frame.height !== frameHeight) {
+      frame.width = frameWidth;
+      frame.height = frameHeight;
+    }
+    stage.style.aspectRatio = `${frameWidth} / ${frameHeight}`;
+    const capturedAt = performance.now();
     context.drawImage(source, 0, 0, frame.width, frame.height);
-    const jpeg = await new Promise(done => frame.toBlob(done, 'image/jpeg', 0.8));
+    let jpeg = await encode(0.87);
+    if (jpeg?.size > 1_000_000) jpeg = await encode(0.7);
     if (signal.aborted || !dialog.open) return;
     if (!jpeg || jpeg.size > 1_000_000) throw new Error('Не удалось подготовить кадр.');
-    if (!live) {
-      still.src = URL.createObjectURL(jpeg);
-      still.hidden = false;
-    }
 
     const body = new FormData();
     body.append('file', jpeg, 'frame.jpg');
@@ -72,15 +84,36 @@ async function analyze(source, signal, mirror = false) {
       if (!response.ok) throw new Error('Сервер не смог обработать кадр.');
       const result = await response.json();
       if (signal.aborted || !dialog.open) return;
-      count.textContent = String(result.count);
-      status.textContent = live ? 'Камера работает' : 'Фото обработано';
-      drawBoxes(result.boxes, frame.width, frame.height, mirror);
+      if (live) {
+        count.textContent = String(filterCount(result.count, capturedAt));
+        status.textContent = 'Камера работает';
+        clearTimeout(boxExpiry);
+        const remaining = LIVE_BOX_MAX_AGE_MS - (performance.now() - capturedAt);
+        if (remaining > 0) {
+          lateFrames = 0;
+          drawBoxes(result.boxes, frameWidth, frameHeight, mirror);
+          boxExpiry = setTimeout(() => boxes.replaceChildren(), remaining);
+        } else {
+          boxes.replaceChildren();
+          // Уменьшаем только отправляемые кадры текущего потока. Видео остаётся в исходном разрешении.
+          if (++lateFrames >= 2) maxEdge = FAST_LIVE_EDGE;
+        }
+      } else {
+        still.width = frameWidth;
+        still.height = frameHeight;
+        still.getContext('2d').drawImage(frame, 0, 0);
+        still.hidden = false;
+        count.textContent = String(result.count);
+        status.textContent = 'Фото обработано';
+        drawBoxes(result.boxes, frameWidth, frameHeight, false);
+      }
     } finally {
       clearTimeout(timeout);
     }
     if (!live) return;
-    // Один запрос за раз, с паузой между кадрами.
-    await new Promise(done => setTimeout(done, 340));
+    // Следующий запрос берёт самый свежий кадр. Пока сервер занят, видео продолжает играть.
+    const delay = LIVE_SAMPLE_INTERVAL_MS - (performance.now() - capturedAt);
+    if (delay > 0) await new Promise(done => setTimeout(done, delay));
   }
 }
 
@@ -88,7 +121,9 @@ async function connect(signal, deviceId) {
   const devices = navigator.mediaDevices;
   if (!devices?.getUserMedia) throw new Error('Камера недоступна в этом браузере. Выберите фото.');
   const camera = deviceId ? { deviceId: { exact: deviceId } } : { facingMode: 'user' };
-  const stream = await devices.getUserMedia({ audio: false, video: { ...camera, width: { ideal: 960 } } });
+  const stream = await devices.getUserMedia({
+    audio: false, video: { ...camera, width: { ideal: 1280 }, height: { ideal: 720 } },
+  });
   // Запрос разрешения мог завершиться уже после закрытия или смены камеры.
   if (signal.aborted || !dialog.open || document.hidden) return release(stream);
   video.srcObject = stream;

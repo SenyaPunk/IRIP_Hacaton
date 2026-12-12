@@ -36,31 +36,46 @@
       </section>
       <section id="food" hidden>
         <div class="toolbar">
-          <a class="back" href="/services" aria-label="Назад к сервисам"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#back"></use></svg></a>
-          <h1>Питание</h1>
+          <div class="foodTitle">
+            <a class="back" href="/services" aria-label="Назад к сервисам"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#back"></use></svg></a>
+            <h1>Питание</h1>
+          </div>
+          <div id="campusPicker" hidden>
+            <button type="button" class="btn" id="changeCampus" aria-haspopup="menu" aria-expanded="false" aria-controls="campusOptions">
+              <span id="campusAddress">Выберите корпус</span>
+              <span id="campusShort" aria-hidden="true">Корпус</span>
+              <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#next"></use></svg>
+            </button>
+            <div id="campusOptions" role="menu" aria-label="Корпуса" hidden></div>
+          </div>
           <div class="tools">
-            <button type="button" class="btn" id="cameraTest" aria-haspopup="dialog" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#camera"></use></svg>Тест камеры</button>
+            <button type="button" class="btn" id="cameraTest" aria-label="Тест камеры" title="Тест камеры" aria-haspopup="dialog" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#camera"></use></svg><span>Тест камеры</span></button>
             <button type="button" class="btn square" id="manage" aria-label="Настройки сервиса" title="Роль и управление" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#more"></use></svg></button>
           </div>
         </div>
-        <div class="filters">
-          <div id="campus" class="segmented" role="group" aria-label="Выберите корпус"></div>
-          <div id="sync" class="sync">Загрузка…</div>
-        </div>
         <div id="error" class="notice" role="alert" hidden></div>
-        <div class="layout">
-          <section aria-labelledby="placesTitle">
-            <h2 id="placesTitle" class="divider">Столовые и буфеты</h2>
-            <div id="places"></div>
-          </section>
-          <aside id="forecastSide">
-            <h2 class="divider">Когда людно</h2>
-            <div id="forecast">
-              <h3 id="placeName"></h3>
-              <div id="days" class="segmented" role="group" aria-label="День недели"></div>
-              <div id="stats" aria-live="polite"></div>
-            </div>
-          </aside>
+        <div id="campusContent" hidden>
+          <nav id="foodSections" aria-label="Разделы питания">
+            <a id="occupancyTab" href="#occupancy" aria-controls="occupancyPanel" draggable="false">Загруженность</a>
+            <a id="orderTab" href="#order" aria-controls="orderPanel" draggable="false">Заказ еды</a>
+          </nav>
+          <div id="foodPages">
+            <section id="occupancyPanel" class="layout" aria-labelledby="occupancyTab">
+              <section aria-labelledby="placesTitle">
+                <h2 id="placesTitle" class="divider">Столовые и буфеты</h2>
+                <div id="places"></div>
+              </section>
+              <aside id="forecastSide">
+                <h2 class="divider">Когда людно</h2>
+                <div id="forecast">
+                  <h3 id="placeName"></h3>
+                  <div id="days" class="segmented" role="group" aria-label="День недели"></div>
+                  <div id="stats" aria-live="polite"></div>
+                </div>
+              </aside>
+            </section>
+            <section id="orderPanel" aria-labelledby="orderTab" inert></section>
+          </div>
         </div>
       </section>
     </div>
@@ -135,7 +150,7 @@
     <div id="cameraStage">
       <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#camera"></use></svg>
       <video id="cameraVideo" autoplay muted playsinline hidden></video>
-      <img id="cameraStill" alt="Тестовое фото" hidden>
+      <canvas id="cameraStill" role="img" aria-label="Обработанный кадр" hidden></canvas>
       <svg id="cameraBoxes" aria-hidden="true"></svg>
     </div>
     <div class="cameraResult">
