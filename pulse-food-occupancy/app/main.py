@@ -1,7 +1,7 @@
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
@@ -109,7 +109,10 @@ def health(request: Request):
 
 
 @app.post("/api/camera-test/count", response_model=CameraTestOut, include_in_schema=False)
-async def camera_test_count(request: Request):
+async def camera_test_count(
+    request: Request,
+    mode: Literal["photo", "live"] = Query(default="photo"),
+):
     """Локальный тест без записи в БД. Ожидается один JPEG в multipart-поле file."""
     if not _camera_test_allowed(request):
         raise HTTPException(status_code=404, detail="Проверка камеры недоступна.")
@@ -128,7 +131,7 @@ async def camera_test_count(request: Request):
         data = await frame.read()
 
     try:
-        return await run_in_threadpool(detector.preview_camera_frame, data)
+        return await run_in_threadpool(detector.preview_camera_frame, data, live=(mode == "live"))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
