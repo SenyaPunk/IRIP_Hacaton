@@ -222,3 +222,82 @@ def test_camera_stream_filters_a_single_miss_and_resets_after_capture_failure(mo
     stream = CameraStreamManager(SimpleNamespace(count_in_frame=count_frame))
     stream._run_camera_loop(1, "test.mp4", SimpleNamespace(is_set=lambda: frame == "stop", wait=advance))
     assert counts == [3, 3, 3, 3, 5, 2]
+
+
+def test_live_preview_mode_uses_fast_pass_and_closeup_rescue(monkeypatch):
+    model = PeopleDetector()
+    model._initialized = True
+    model._ort_session = object()
+    calls = []
+
+    def fake_pass(frame, target, threshold):
+        calls.append((target, threshold))
+        if target == cv_counter.LIVE_FAST_SIZE:
+            return np.empty((0, 5))
+        return np.array([[0.20, 0.10, 0.80, 0.90, 0.78]])
+
+    monkeypatch.setattr(model, "_onnx_pass", fake_pass)
+    res = model.preview_camera_frame(jpeg((1280, 720)), live=True)
+    assert res.count == 1
+    assert [t for t, _ in calls] == [cv_counter.LIVE_FAST_SIZE, cv_counter.CLOSEUP_RESCUE_SIZE]
+
+
+def test_camera_test_endpoint_accepts_live_mode_query(client, monkeypatch):
+    seen = []
+
+    def fake_preview(data, *, live=False):
+        seen.append(live)
+        return cv_counter.CameraTestOut(count=1, detector="mock", boxes=[])
+
+    monkeypatch.setattr(main.detector, "preview_camera_frame", fake_preview)
+    r_live = client.post(
+        f"{URL}?mode=live",
+        files={"file": ("frame.jpg", jpeg(), "image/jpeg")},
+        headers={"Origin": "http://testserver"},
+    )
+    r_photo = client.post(
+        f"{URL}?mode=photo",
+        files={"file": ("frame.jpg", jpeg(), "image/jpeg")},
+        headers={"Origin": "http://testserver"},
+    )
+    assert r_live.status_code == 200
+    assert r_photo.status_code == 200
+    assert seen == [True, False]
+
+
+@pytest.mark.parametrize("fixture_name", ["jackets_wide.jpg", "jacket_closeup.jpg", "empty_cafe.jpg"])
+@pytest.mark.parametrize("live", [False, True], ids=["photo", "live"])
+def test_jackets_and_coats_on_chairs_are_not_counted_as_people(monkeypatch, fixture_name, live):
+    monkeypatch.setattr(cv_counter, "CV_DETECTOR_MODE", "onnx")
+    monkeypatch.setattr(cv_counter, "ONNX_MODEL_PATH", config.MODELS_DIR / "yolo11s.onnx")
+    model = PeopleDetector()
+    data = (Path(__file__).with_name("fixtures") / fixture_name).read_bytes()
+    res = model.preview_camera_frame(data, live=live)
+    assert res.count == 0, f"Ложное срабатывание на одежде/стульях ({fixture_name}, live={live}): {res.boxes}"
+
+
+def test_onnx_pass_rejects_jacket_on_chair_distractor_conflict():
+    class FakeChairConflictSession:
+        def run(self, outputs, inputs):
+            # Один сомнительный «человек» (0.52) на том же месте, где стул (0.47, class=56) -> отбрасывается;
+            # один уверенный реальный человек (0.91) рядом -> остаётся.
+            raw = np.zeros((1, 84, 3), dtype=np.float32)
+            _, _, h, w = inputs["images"].shape
+            # 0: куртка на стуле (person=0.52, area=0.25)
+            raw[0, :4, 0] = [w * 0.30, h * 0.50, w * 0.40, h * 0.62]
+            raw[0, 4, 0] = 0.52
+            # 1: тот же стул (class 56 -> channel 60, score=0.47)
+            raw[0, :4, 1] = [w * 0.30, h * 0.54, w * 0.36, h * 0.54]
+            raw[0, 4 + 56, 1] = 0.47
+            # 2: настоящий человек (person=0.91)
+            raw[0, :4, 2] = [w * 0.78, h * 0.50, w * 0.25, h * 0.60]
+            raw[0, 4, 2] = 0.91
+            return [raw]
+
+    model = PeopleDetector()
+    model._initialized = True
+    model._ort_session = FakeChairConflictSession()
+    model._ort_input_name = "images"
+    res = model.preview_camera_frame(jpeg((640, 360)), live=True)
+    assert res.count == 1
+    assert res.boxes[0].confidence == pytest.approx(0.91)

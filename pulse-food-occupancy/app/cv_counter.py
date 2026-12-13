@@ -41,10 +41,22 @@ PRIVACY_NOTE = (
 )
 # Доля кадра, ниже которой фигуру дополнительно ищем на увеличенных фрагментах.
 DETAIL_MAX_BOX_AREA = 0.02
+CROWD_TILE_MAX_BOX_AREA = 0.08
+CROWD_BOOST_MIN_PEOPLE = 10
 DETAIL_EDGE_MARGIN = 0.015
 OVERVIEW_SIZE = 640
+CLOSEUP_RESCUE_SIZE = 480
+LIVE_FAST_SIZE = 768
+LIVE_CROWD_SIZE = 960
 FRAME_SIZE = 1120
 DETAIL_TILE_SIZE = 704
+
+# Классы COCO, которые чаще всего путают с человеком (пустые стулья с куртками, рюкзаки, сумки).
+DISTRACTOR_CLASS_IDS = (24, 26, 28, 56, 57)  # backpack, handbag, suitcase, chair, couch
+LARGE_FOREGROUND_AREA = 0.16
+LARGE_FOREGROUND_MIN_CONF = 0.72
+DISTRACTOR_CONFLICT_MAX_PERSON_CONF = 0.72
+DISTRACTOR_MIN_CONF = 0.35
 
 
 def _nms_xyxy(boxes: np.ndarray, scores: np.ndarray, iou_thresh: float) -> list[int]:
@@ -121,11 +133,19 @@ def _merge_crop_boxes(full_frame: np.ndarray, crops: np.ndarray) -> np.ndarray:
             contained = inter / np.minimum(area, other_areas) >= 0.75
             similar_width = np.minimum(size[0], other_sizes[:, 0]) / np.maximum(size[0], other_sizes[:, 0]) >= 0.65
             same_column = center_delta[:, 0] <= np.minimum(size[0], other_sizes[:, 0]) * 0.25
+            same_top = np.abs(bounds[1] - others[:, 1]) <= np.minimum(size[1], other_sizes[:, 1]) * 0.15
+            # Дубль одного человека между масштабами (верхняя часть тела внутри полной рамки с тем же верхом головы).
+            same_person_body = (
+                (inter / np.minimum(area, other_areas) >= 0.85)
+                & (np.minimum(size[0], other_sizes[:, 0]) / np.maximum(size[0], other_sizes[:, 0]) >= 0.75)
+                & (center_delta[:, 0] <= np.minimum(size[0], other_sizes[:, 0]) * 0.20)
+                & same_top
+            )
             weaker_part = (
                 (candidate[4] < 0.45) & (accepted_boxes[:, 4] - candidate[4] >= 0.10)
                 & similar_width & same_column & contained
             )
-            if np.any((iou > PERSON_IOU_THRESHOLD) | (same_center & contained) | weaker_part):
+            if np.any((iou > PERSON_IOU_THRESHOLD) | (same_center & contained) | same_person_body | weaker_part):
                 continue
         accepted.append(candidate)
     return np.asarray(accepted).reshape(-1, 5)
@@ -251,7 +271,94 @@ class PeopleDetector:
         valid = np.all(coords[:, 2:] > coords[:, :2], axis=1)
         coords, scores = coords[valid], sel_scores[valid]
         keep = _nms_xyxy(coords, scores, PERSON_IOU_THRESHOLD)
-        return np.column_stack((coords[keep], scores[keep]))
+        p_coords, p_scores = coords[keep], scores[keep]
+        if len(p_coords) == 0:
+            return np.empty((0, 5), dtype=np.float32)
+
+        # Защита от ложных срабатываний на куртки/пуховики на стульях и рюкзаки
+        # из того же выхода YOLO (без дополнительных проходов нейросети).
+        d_cols = np.array([4 + cls_id for cls_id in DISTRACTOR_CLASS_IDS])
+        d_max = preds[:, d_cols].max(axis=1)
+        d_mask = np.isfinite(preds[:, :4]).all(axis=1) & (d_max >= 0.30)
+        d_coords = np.empty((0, 4), dtype=np.float32)
+        d_scores = np.empty((0,), dtype=np.float32)
+        if np.any(d_mask):
+            dc = preds[d_mask]
+            ds = d_max[d_mask]
+            dcx, dcy, dbw, dbh = dc[:, 0], dc[:, 1], dc[:, 2], dc[:, 3]
+            dxyxy = np.stack([dcx - dbw / 2.0, dcy - dbh / 2.0, dcx + dbw / 2.0, dcy + dbh / 2.0], axis=1)
+            dc_norm = np.clip((dxyxy - padding) / size, 0, 1)
+            dv = np.all(dc_norm[:, 2:] > dc_norm[:, :2], axis=1)
+            dc_norm, ds = dc_norm[dv], ds[dv]
+            if len(dc_norm):
+                d_keep = _nms_xyxy(dc_norm, ds, 0.55)
+                d_coords, d_scores = dc_norm[d_keep], ds[d_keep]
+
+        final_mask = np.ones(len(p_coords), dtype=bool)
+        p_areas = np.prod(p_coords[:, 2:] - p_coords[:, :2], axis=1)
+        d_areas = np.prod(d_coords[:, 2:] - d_coords[:, :2], axis=1) if len(d_coords) else np.empty((0,))
+        for i in range(len(p_coords)):
+            sc = float(p_scores[i])
+            area = float(p_areas[i])
+            # Крупный силуэт на переднем плане (>= 16% кадра) с неуверенным скором — почти всегда куртка/стул.
+            if area >= LARGE_FOREGROUND_AREA and sc < LARGE_FOREGROUND_MIN_CONF:
+                final_mask[i] = False
+                continue
+            # Сомнительный человек (< 0.72), сильно пересекающийся со стулом/сумкой сопоставимой уверенности.
+            if sc < DISTRACTOR_CONFLICT_MAX_PERSON_CONF and len(d_coords):
+                ov = np.maximum(
+                    0.0,
+                    np.minimum(p_coords[i, 2:], d_coords[:, 2:]) - np.maximum(p_coords[i, :2], d_coords[:, :2]),
+                )
+                inter = ov.prod(axis=1)
+                union = area + d_areas - inter
+                iou = np.divide(inter, union, out=np.zeros_like(inter), where=union > 0.0)
+                cover_p = inter / max(area, 1e-6)
+                rival = (
+                    (d_scores >= DISTRACTOR_MIN_CONF)
+                    & ((sc - d_scores) < 0.30)
+                    & ((iou >= 0.45) | (cover_p >= 0.55))
+                )
+                if np.any(rival):
+                    final_mask[i] = False
+
+        return np.column_stack((p_coords[final_mask], p_scores[final_mask]))
+
+    def _detect_onnx_live_rgb(self, frame_rgb: np.ndarray) -> list[PersonBox]:
+        """
+        Быстрый потоковый режим для живой камеры (10–15 FPS на CPU):
+        - один чистый проход без жёсткого отсечения 0.70, чтобы не терять лица/профили у камеры;
+        - авто-спасение очень крупных лиц (вплотную к веб-камере) на уменьшенном масштабе 480px;
+        - авто-повышение детализации до 960px, если в кадре видна плотная толпа (>= 8 человек).
+        """
+        h, w = frame_rgb.shape[:2]
+        longest = max(h, w)
+        live_conf = min(PERSON_CONF_THRESHOLD, 0.25)
+        target = OVERVIEW_SIZE if longest <= OVERVIEW_SIZE else LIVE_FAST_SIZE
+        detections = self._onnx_pass(frame_rgb, target, live_conf)
+
+        if len(detections) == 0 and longest >= OVERVIEW_SIZE:
+            # Когда человек сидит очень близко к веб-камере (видны только лицо и плечи),
+            # на 480px вся голова и плечи целиком попадают в рецептивное поле YOLO.
+            detections = self._onnx_pass(frame_rgb, CLOSEUP_RESCUE_SIZE, max(live_conf, 0.32))
+        elif len(detections) >= 8 and target < LIVE_CROWD_SIZE and longest >= LIVE_FAST_SIZE:
+            # Плотный зал в прямом эфире: один проход на 960px резко улучшает дальний ряд (~90 мс).
+            detections = self._onnx_pass(frame_rgb, LIVE_CROWD_SIZE, live_conf)
+
+        if len(detections):
+            detections = _merge_crop_boxes(np.empty((0, 5)), detections)
+            at_edge = np.any(detections[:, :2] < DETAIL_EDGE_MARGIN, axis=1) | np.any(
+                detections[:, 2:4] > 1 - DETAIL_EDGE_MARGIN, axis=1
+            )
+            areas = np.prod(detections[:, 2:4] - detections[:, :2], axis=1)
+            # Отсекаем только мелкий низкоуверенный шум у самой кромки; реальные лица у края оставляем.
+            tiny_edge_noise = at_edge & (areas < 0.025) & (detections[:, 4] < 0.36)
+            detections = detections[~tiny_edge_noise]
+
+        return [
+            PersonBox(x=x1, y=y1, w=x2 - x1, h=y2 - y1, confidence=score)
+            for x1, y1, x2, y2, score in detections
+        ]
 
     def _detect_onnx_rgb(self, frame_rgb: np.ndarray) -> list[PersonBox]:
         h, w = frame_rgb.shape[:2]
@@ -259,7 +366,13 @@ class PeopleDetector:
         target = OVERVIEW_SIZE if longest < 640 else (960 if longest <= 960 else FRAME_SIZE)
         detections = self._onnx_pass(frame_rgb, target, PERSON_CONF_THRESHOLD)
 
-        crop_threshold = max(PERSON_CONF_THRESHOLD, 0.36)
+        # Режим плотного зала / толпы: если на общем проходе уже >= 10 человек,
+        # повышаем разрешение и снижаем порог для дальних очередей и сидящих спиной людей.
+        dense_crowd = len(detections) >= CROWD_BOOST_MIN_PEOPLE
+        if dense_crowd and target < FRAME_SIZE:
+            detections = self._onnx_pass(frame_rgb, FRAME_SIZE, min(PERSON_CONF_THRESHOLD, 0.22))
+
+        crop_threshold = min(PERSON_CONF_THRESHOLD, 0.24) if dense_crowd else max(PERSON_CONF_THRESHOLD, 0.36)
         if target > OVERVIEW_SIZE:
             # На меньшем масштабе человек у камеры помещается в поле зрения модели целиком.
             # Оставляем его рамку с общего плана, а зум используем для небольших фигур.
@@ -271,14 +384,28 @@ class PeopleDetector:
                 detections[:, 2:4] > 1 - DETAIL_EDGE_MARGIN, axis=1
             )
             areas = np.prod(detections[:, 2:4] - detections[:, :2], axis=1)
-            confident_near = detections[:, 4] >= max(PERSON_CONF_THRESHOLD, 0.70)
-            credible_far = (areas <= DETAIL_MAX_BOX_AREA) & (~at_edge | (detections[:, 4] >= crop_threshold))
-            detections = _merge_crop_boxes(near, detections[confident_near | credible_far])
+            if dense_crowd:
+                keep = (~at_edge & (detections[:, 4] >= 0.24)) | (detections[:, 4] >= 0.36)
+                detections = _merge_crop_boxes(near, detections[keep])
+            else:
+                confident_near = detections[:, 4] >= max(PERSON_CONF_THRESHOLD, 0.70)
+                mid_non_edge = (
+                    (areas > DETAIL_MAX_BOX_AREA)
+                    & (areas <= 0.14)
+                    & (~at_edge)
+                    & (detections[:, 4] >= 0.62)
+                )
+                credible_far = (areas <= DETAIL_MAX_BOX_AREA) & (~at_edge | (detections[:, 4] >= crop_threshold))
+                detections = _merge_crop_boxes(near, detections[confident_near | mid_non_edge | credible_far])
 
-        if longest >= 720 and min(h, w) >= 400:
+        run_tiles = (longest >= 720 and min(h, w) >= 400) or (
+            dense_crowd and longest >= 600 and min(h, w) >= 340
+        )
+        if run_tiles:
             # Перекрывающиеся фрагменты увеличивают мелкие фигуры в дальних рядах.
             # Рамки, обрезанные внутренним краем, оставляем соседнему фрагменту.
             tile_h, tile_w = round(h * 0.62), round(w * 0.62)
+            tile_max_area = CROWD_TILE_MAX_BOX_AREA if dense_crowd else DETAIL_MAX_BOX_AREA
             tiles = []
             for y in (0, h - tile_h):
                 for x in (0, w - tile_w):
@@ -298,7 +425,7 @@ class PeopleDetector:
                         boxes[:, :4] * [tile_w, tile_h, tile_w, tile_h] + [x, y, x, y]
                     ) / [w, h, w, h]
                     areas = np.prod(boxes[:, 2:4] - boxes[:, :2], axis=1)
-                    tiles.append(boxes[areas <= DETAIL_MAX_BOX_AREA])
+                    tiles.append(boxes[areas <= tile_max_area])
             detections = _merge_crop_boxes(detections, np.concatenate(tiles))
 
         return [
@@ -306,7 +433,7 @@ class PeopleDetector:
             for x1, y1, x2, y2, score in detections
         ]
 
-    def preview_camera_frame(self, data: bytes) -> CameraTestOut:
+    def preview_camera_frame(self, data: bytes, *, live: bool = False) -> CameraTestOut:
         """Анализ одного JPEG без изменения данных точки питания."""
         try:
             with Image.open(io.BytesIO(data), formats=("JPEG",)) as image:
@@ -318,9 +445,9 @@ class PeopleDetector:
 
         self._ensure_init()
         if self._ort_session is not None:
-            boxes = self._detect_onnx_rgb(frame)
+            boxes = self._detect_onnx_live_rgb(frame) if live else self._detect_onnx_rgb(frame)
             return CameraTestOut(count=len(boxes), detector=self._backend_name, boxes=boxes)
-        count, backend = self.count_in_frame_rgb(frame)
+        count, backend = self.count_in_frame_rgb(frame, live=live)
         return CameraTestOut(count=count, detector=backend, boxes=[])
 
     def count_in_frame_rgb(self, frame_rgb: np.ndarray, *, live: bool = False) -> tuple[int, str]:
@@ -596,6 +723,11 @@ class CameraStreamManager:
                     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
                 cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             while not stop_event.is_set() and cap.isOpened():
+                # Сбрасываем устаревшие кадры из буфера камеры, чтобы всегда считать по свежему кадру.
+                if hasattr(cap, "grab"):
+                    for _ in range(2):
+                        if not cap.grab():
+                            break
                 ok, frame = cap.read()
                 if not ok or frame is None:
                     recent_counts.clear()

@@ -1,16 +1,210 @@
 // Локальная проверка не привязана к выбранной столовой.
 import { createLiveCountFilter } from './camera-count.js';
 
-const LIVE_SAMPLE_INTERVAL_MS = 220;
-const LIVE_BOX_MAX_AGE_MS = 500;
+const LIVE_SAMPLE_INTERVAL_MS = 85;
+const LIVE_STALE_FADE_MS = 1400;
+const TRACK_HOLD_MS = 380;
 const MAX_FRAME_EDGE = 1280;
-const FAST_LIVE_EDGE = 704; // Ниже порога обработки четырёх фрагментов на сервере.
+const LIVE_MAX_EDGE = 800;
+const FAST_LIVE_EDGE = 640;
+
 const dialog = document.getElementById('cameraDialog');
 const part = name => dialog.querySelector('#camera' + name);
 const video = part('Video'), still = part('Still'), stage = part('Stage'), boxes = part('Boxes');
 const count = part('Count'), status = part('Status'), file = part('File');
 const flip = part('Flip'), toggle = part('Toggle');
-let session, boxExpiry, usingCamera = false;
+let session, usingCamera = false;
+
+function boxIoU(a, b) {
+  const x1 = Math.max(a.x, b.x);
+  const y1 = Math.max(a.y, b.y);
+  const x2 = Math.min(a.x + a.w, b.x + b.w);
+  const y2 = Math.min(a.y + a.h, b.y + b.h);
+  const inter = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+  if (inter <= 0) return 0;
+  const union = a.w * a.h + b.w * b.h - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+function centerDist(a, b) {
+  const dx = (a.x + a.w / 2) - (b.x + b.w / 2);
+  const dy = (a.y + a.h / 2) - (b.y + b.h / 2);
+  return Math.hypot(dx, dy);
+}
+
+function makeRectEl() {
+  const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+  rect.setAttribute('rx', '10');
+  rect.setAttribute('fill', '#36e38a0e');
+  rect.setAttribute('stroke', '#42f599');
+  rect.setAttribute('stroke-width', '2');
+  rect.setAttribute('vector-effect', 'non-scaling-stroke');
+  return rect;
+}
+
+// 60 FPS сглаживание и трекинг рамок: убирает мерцание, телепортацию и резкое пропадание.
+function createSmoothOverlay(svg) {
+  let tracks = [];
+  let rafId = null;
+  let lastTick = 0;
+  let lastUpdateAt = 0;
+  let viewW = 1, viewH = 1;
+
+  function applyRect(track) {
+    const { x, y, w, h } = track.curr;
+    track.el.setAttribute('x', (x * viewW).toFixed(2));
+    track.el.setAttribute('y', (y * viewH).toFixed(2));
+    track.el.setAttribute('width', Math.max(1, w * viewW).toFixed(2));
+    track.el.setAttribute('height', Math.max(1, h * viewH).toFixed(2));
+    track.el.setAttribute('opacity', track.opacity.toFixed(3));
+  }
+
+  function tick(now) {
+    const dt = lastTick ? Math.min(0.1, (now - lastTick) / 1000) : 0.016;
+    lastTick = now;
+    const posAlpha = 1 - Math.exp(-18 * dt);
+    const opAlpha = 1 - Math.exp(-14 * dt);
+    const stale = lastUpdateAt > 0 && (now - lastUpdateAt) > LIVE_STALE_FADE_MS;
+
+    const kept = [];
+    for (const tr of tracks) {
+      let targetOp = tr.targetOpacity;
+      if (stale) {
+        targetOp = 0;
+      } else if (tr.missedSince !== null) {
+        targetOp = (now - tr.missedSince) < TRACK_HOLD_MS ? 0.55 : 0;
+      }
+
+      tr.curr.x += (tr.target.x - tr.curr.x) * posAlpha;
+      tr.curr.y += (tr.target.y - tr.curr.y) * posAlpha;
+      tr.curr.w += (tr.target.w - tr.curr.w) * posAlpha;
+      tr.curr.h += (tr.target.h - tr.curr.h) * posAlpha;
+      tr.opacity += (targetOp - tr.opacity) * opAlpha;
+
+      if (targetOp === 0 && tr.opacity < 0.03) {
+        tr.el.remove();
+      } else {
+        applyRect(tr);
+        kept.push(tr);
+      }
+    }
+    tracks = kept;
+
+    if (tracks.length > 0) {
+      rafId = requestAnimationFrame(tick);
+    } else {
+      rafId = null;
+      lastTick = 0;
+    }
+  }
+
+  function ensureLoop() {
+    if (rafId === null && tracks.length > 0) {
+      lastTick = performance.now();
+      rafId = requestAnimationFrame(tick);
+    }
+  }
+
+  return {
+    updateLive(detections, width, height, mirror) {
+      const now = performance.now();
+      lastUpdateAt = now;
+      if (viewW !== width || viewH !== height) {
+        viewW = width;
+        viewH = height;
+        svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+      }
+
+      const incoming = detections.map(({ x, y, w, h }) => ({
+        x: mirror ? 1 - x - w : x,
+        y,
+        w,
+        h,
+      }));
+
+      // Жадное сопоставление по IoU + близости центров (для плавного ведения при быстром движении).
+      const pairs = [];
+      for (let ti = 0; ti < tracks.length; ti++) {
+        for (let di = 0; di < incoming.length; di++) {
+          const iou = boxIoU(tracks[ti].target, incoming[di]);
+          const dist = centerDist(tracks[ti].target, incoming[di]);
+          const proximity = Math.max(0, 1 - dist / 0.24);
+          const score = iou + 0.35 * proximity;
+          if (iou > 0.12 || dist < 0.16) {
+            pairs.push({ ti, di, score });
+          }
+        }
+      }
+      pairs.sort((a, b) => b.score - a.score);
+
+      const matchedTracks = new Set();
+      const matchedDets = new Set();
+      for (const { ti, di } of pairs) {
+        if (matchedTracks.has(ti) || matchedDets.has(di)) continue;
+        matchedTracks.add(ti);
+        matchedDets.add(di);
+        const tr = tracks[ti];
+        tr.target = incoming[di];
+        tr.missedSince = null;
+        tr.targetOpacity = 1;
+      }
+
+      for (let ti = 0; ti < tracks.length; ti++) {
+        if (!matchedTracks.has(ti) && tracks[ti].missedSince === null) {
+          tracks[ti].missedSince = now;
+        }
+      }
+
+      for (let di = 0; di < incoming.length; di++) {
+        if (matchedDets.has(di)) continue;
+        const det = incoming[di];
+        const el = makeRectEl();
+        const tr = {
+          curr: { ...det },
+          target: { ...det },
+          opacity: 0.15,
+          targetOpacity: 1,
+          missedSince: null,
+          el,
+        };
+        applyRect(tr);
+        svg.appendChild(el);
+        tracks.push(tr);
+      }
+      ensureLoop();
+    },
+
+    drawStatic(detections, width, height) {
+      this.clear();
+      viewW = width;
+      viewH = height;
+      svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+      const marks = detections.map(({ x, y, w, h }) => {
+        const el = makeRectEl();
+        el.setAttribute('x', (x * width).toFixed(2));
+        el.setAttribute('y', (y * height).toFixed(2));
+        el.setAttribute('width', Math.max(1, w * width).toFixed(2));
+        el.setAttribute('height', Math.max(1, h * height).toFixed(2));
+        el.setAttribute('opacity', '1');
+        return el;
+      });
+      svg.replaceChildren(...marks);
+    },
+
+    clear() {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      lastTick = 0;
+      lastUpdateAt = 0;
+      tracks = [];
+      svg.replaceChildren();
+    },
+  };
+}
+
+const overlay = createSmoothOverlay(boxes);
 
 const release = stream => stream?.getTracks().forEach(track => track.stop());
 function stop(message = 'Камера выключена') {
@@ -22,26 +216,10 @@ function stop(message = 'Камера выключена') {
   flip.onclick = null;
   still.width = still.height = 1;
   video.hidden = still.hidden = flip.hidden = true;
-  clearTimeout(boxExpiry);
-  boxes.replaceChildren();
+  overlay.clear();
   count.textContent = '—';
   status.textContent = message;
   toggle.textContent = 'Запустить';
-}
-
-function drawBoxes(detections, width, height, mirror) {
-  boxes.setAttribute('viewBox', `0 0 ${width} ${height}`);
-  const marks = detections.map(({ x, y, w, h }) => {
-    const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-    const attrs = {
-      x: (mirror ? 1 - x - w : x) * width, y: y * height,
-      width: w * width, height: h * height, rx: 10,
-      fill: '#36e38a0e', stroke: '#42f599', 'stroke-width': 2, 'vector-effect': 'non-scaling-stroke',
-    };
-    for (const [key, value] of Object.entries(attrs)) rect.setAttribute(key, value);
-    return rect;
-  });
-  boxes.replaceChildren(...marks);
 }
 
 async function analyze(source, signal, mirror = false) {
@@ -50,8 +228,10 @@ async function analyze(source, signal, mirror = false) {
   const context = frame.getContext('2d');
   const encode = quality => new Promise(done => frame.toBlob(done, 'image/jpeg', quality));
   const filterCount = createLiveCountFilter();
-  let maxEdge = MAX_FRAME_EDGE;
-  let lateFrames = 0;
+  let maxEdge = live ? LIVE_MAX_EDGE : MAX_FRAME_EDGE;
+  let slowStreak = 0;
+  let fastStreak = 0;
+
   while (!signal.aborted && dialog.open) {
     const width = live ? video.videoWidth : source.width;
     const height = live ? video.videoHeight : source.height;
@@ -66,8 +246,8 @@ async function analyze(source, signal, mirror = false) {
     stage.style.aspectRatio = `${frameWidth} / ${frameHeight}`;
     const capturedAt = performance.now();
     context.drawImage(source, 0, 0, frame.width, frame.height);
-    let jpeg = await encode(0.87);
-    if (jpeg?.size > 1_000_000) jpeg = await encode(0.7);
+    let jpeg = await encode(live ? 0.80 : 0.87);
+    if (jpeg?.size > 1_000_000) jpeg = await encode(0.68);
     if (signal.aborted || !dialog.open) return;
     if (!jpeg || jpeg.size > 1_000_000) throw new Error('Не удалось подготовить кадр.');
 
@@ -77,26 +257,30 @@ async function analyze(source, signal, mirror = false) {
       if (!signal.aborted) stop('Сервер не ответил. Попробуйте ещё раз.');
     }, 15000);
     try {
-      const response = await fetch('/api/camera-test/count', {
+      const endpoint = `/api/camera-test/count?mode=${live ? 'live' : 'photo'}`;
+      const response = await fetch(endpoint, {
         method: 'POST', body, signal, mode: 'same-origin', redirect: 'error', credentials: 'omit',
       });
       if (response.status === 404) throw new Error('Проверка камеры отключена.');
       if (!response.ok) throw new Error('Сервер не смог обработать кадр.');
       const result = await response.json();
       if (signal.aborted || !dialog.open) return;
+
+      const elapsed = performance.now() - capturedAt;
       if (live) {
         count.textContent = String(filterCount(result.count, capturedAt));
         status.textContent = 'Камера работает';
-        clearTimeout(boxExpiry);
-        const remaining = LIVE_BOX_MAX_AGE_MS - (performance.now() - capturedAt);
-        if (remaining > 0) {
-          lateFrames = 0;
-          drawBoxes(result.boxes, frameWidth, frameHeight, mirror);
-          boxExpiry = setTimeout(() => boxes.replaceChildren(), remaining);
+        overlay.updateLive(result.boxes, frameWidth, frameHeight, mirror);
+
+        // Адаптивная подстройка разрешения под скорость CPU ради стабильной плавности.
+        if (elapsed > 260) {
+          fastStreak = 0;
+          if (++slowStreak >= 3) maxEdge = FAST_LIVE_EDGE;
+        } else if (elapsed < 120 && maxEdge < LIVE_MAX_EDGE) {
+          slowStreak = 0;
+          if (++fastStreak >= 8) maxEdge = LIVE_MAX_EDGE;
         } else {
-          boxes.replaceChildren();
-          // Уменьшаем только отправляемые кадры текущего потока. Видео остаётся в исходном разрешении.
-          if (++lateFrames >= 2) maxEdge = FAST_LIVE_EDGE;
+          slowStreak = 0;
         }
       } else {
         still.width = frameWidth;
@@ -105,13 +289,12 @@ async function analyze(source, signal, mirror = false) {
         still.hidden = false;
         count.textContent = String(result.count);
         status.textContent = 'Фото обработано';
-        drawBoxes(result.boxes, frameWidth, frameHeight, false);
+        overlay.drawStatic(result.boxes, frameWidth, frameHeight);
       }
     } finally {
       clearTimeout(timeout);
     }
     if (!live) return;
-    // Следующий запрос берёт самый свежий кадр. Пока сервер занят, видео продолжает играть.
     const delay = LIVE_SAMPLE_INTERVAL_MS - (performance.now() - capturedAt);
     if (delay > 0) await new Promise(done => setTimeout(done, delay));
   }
