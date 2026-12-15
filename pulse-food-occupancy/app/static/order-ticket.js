@@ -1,9 +1,9 @@
 import { qrDataURL } from './order-qr.js';
+import { orderSelect } from './order-select.js';
+import { foodText, pickupPlace } from './food-labels.js';
+import { enablePush, pushState, pushText } from './push.js';
+import { day, serverClock, time, timestamp } from './moscow-time.js';
 
-const dates = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', timeZone: 'Europe/Moscow' });
-const times = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' });
-const time = iso => times.format(new Date(iso));
-const day = iso => dates.format(new Date(iso));
 const rub = n => Number(n).toLocaleString('ru-RU') + ' ₽';
 const active = ['awaiting_payment', 'paid', 'awaiting_decision', 'cooking', 'ready'];
 const statuses = {
@@ -15,8 +15,7 @@ const paymentState = { pending: 'В обработке', succeeded: 'Оплач�
 const refundState = { pending: 'Ожидается возврат', succeeded: 'Возвращено', canceled: 'Возврат отклонён' };
 const receipts = { demo: 'Чек оплаты', prepayment: 'Чек предоплаты', full_payment: 'Чек оплаты', refund: 'Чек возврата' };
 const arrow = name => `<svg class="icon" aria-hidden="true"><use href="/static/icons.svg#${name}"></use></svg>`;
-const when = o => `${day(o.order_date)}, ${time(o.pickup_from)}–${time(o.pickup_to)}`;
-const where = o => `Этаж ${String(o.floor).replace('-', '−')}, стойка ${o.counter}`;
+const when = o => `${day(o.order_date)}, ${time(o.pickup_from)}-${time(o.pickup_to)}`;
 const isPending = o => o.payment_pending || o.payments?.some(p => p.status === 'pending');
 
 function countdown(ms) {
@@ -24,8 +23,18 @@ function countdown(ms) {
   return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
 }
 
-// Сервер отдаёт секреты только в ответ на оформление или перевыпуск. Билеты
-// разных корпусов разделены, даже когда номера и первичные ключи совпадают.
+function validTicket(ticket) {
+  return ticket && Number.isSafeInteger(ticket.order_id) && Number.isSafeInteger(ticket.number)
+    && Number.isInteger(ticket.ticket_version) && /^PF1[A-Z2-7]{26}$/.test(ticket.pickup_token)
+    && /^\d{6}$/.test(ticket.short_code);
+}
+
+function matchesTicket(order, ticket) {
+  return validTicket(ticket) && ticket.order_id === order.order_id && ticket.number === order.number
+    && ticket.ticket_version === order.ticket_version;
+}
+
+// Сохранённый код доступен без сети только в том же корпусе и профиле.
 export function ticketStore(campus, account) {
   if (!account) throw new Error('Для просмотра заказа требуется профиль.');
   const prefix = `pulse_pickup:${campus.id}:${account}:`;
@@ -34,21 +43,20 @@ export function ticketStore(campus, account) {
     let ticket = memory.get(id);
     try {
       const saved = JSON.parse(localStorage.getItem(prefix + id));
-      if (saved && Number.isSafeInteger(id) && saved.order_id === id && Number.isSafeInteger(saved.number)
-          && Number.isInteger(saved.ticket_version) && /^PF1[A-Z2-7]{26}$/.test(saved.pickup_token)
-          && /^\d{6}$/.test(saved.short_code) && [saved.pickup_from, saved.pickup_to, saved.order_date]
-            .every(v => Number.isFinite(Date.parse(v))) && (!ticket || ticket.ticket_version <= saved.ticket_version)) {
+      if (validTicket(saved) && saved.order_id === id && [saved.pickup_from, saved.pickup_to, saved.order_date]
+            .every(v => Number.isFinite(timestamp(v))) && (!ticket || ticket.ticket_version <= saved.ticket_version)) {
         ticket = saved;
       }
     } catch { /* При запрете хранилища код останется в открытом разделе. */ }
     return ticket;
   }
   function save(order, code) {
+    if (!matchesTicket(order, code)) return false;
     const old = get(order.order_id);
     if (old && old.ticket_version > code.ticket_version) return false;
-    const { order_id, number, order_date, floor, counter, pickup_from, pickup_to } = order;
+    const { order_id, number, order_date, floor, counter, pickup_from, pickup_to, cafe_id, cafe_name } = order;
     const { short_code, pickup_token, ticket_version } = code;
-    const ticket = { order_id, number, order_date, floor, counter, pickup_from, pickup_to,
+    const ticket = { order_id, number, order_date, floor, counter, pickup_from, pickup_to, cafe_id, cafe_name,
       short_code, pickup_token, ticket_version };
     memory.set(order_id, ticket);
     try {
@@ -91,18 +99,14 @@ export function saveTicket(campus, order, account) {
 
 export function renderTicket(root, { api, campus, testTools, escapeText: esc, order, back, onChange, repeat, account }) {
   const tickets = ticketStore(campus, account);
+  const where = order => pickupPlace(order, campus.id).address;
   const keys = new Map();
   let current = order ?? null;
   let list = null, savedMethods = [], receiptsOnly = false;
-  let saved = true, showCode = false, bank = null, confirm = '', busy = false, offline = false;
-  let selectedMethod = 'sbp', error = '', info = '';
+  let saved = true, showCode = false, bank = null, confirm = '', busy = false, offline = false, push = 'checking';
+  let selectedMethod = 'sbp', error = '', info = '', codeError = '';
   let closed = false, revision = 0, pendingRead = false;
-  let now = () => Date.now();
-  function syncClock(data) {
-    if (!data.server_now) return;
-    const stamp = performance.now(), start = Date.parse(data.server_now);
-    now = () => start + (performance.now() - stamp) * (data.clock_speed ?? 1);
-  }
+  const { now, sync: syncClock } = serverClock();
   if (order) {
     syncClock(order);
     if (order.pickup_token) saved = tickets.save(order, order);
@@ -118,8 +122,8 @@ export function renderTicket(root, { api, campus, testTools, escapeText: esc, or
   }
   function receipt(r, o) {
     return `<details data-receipt="${r.receipt_id}">
-      <summary>${receipts[r.kind] || 'Чек'} № ${r.receipt_id} · ${rub(r.amount_rub)}</summary>
-      <p class="ot-muted">Заказ № ${o.number} · ${day(o.order_date)}${r.demo ? ' · Учебный чек' : ''}</p>
+      <summary>${receipts[r.kind] || 'Чек'} № ${r.receipt_id} / ${rub(r.amount_rub)}</summary>
+      <p class="ot-muted">Заказ № ${o.number} / ${day(o.order_date)}${r.demo ? ' / Учебный чек' : ''}</p>
       ${lines(r.items)}
       <div class="ot-line ot-total"><strong>${r.kind === 'refund' ? 'Возвращено' : 'Итого'}</strong>
         <strong>${rub(r.amount_rub)}</strong></div>
@@ -139,7 +143,7 @@ export function renderTicket(root, { api, campus, testTools, escapeText: esc, or
       <button type="button" data-ticket="open:${o.order_id}">
         <span class="ot-history-info">
           <span class="ot-actions"><strong>№ ${o.number}</strong> ${badge(o.status)}</span>
-          <span>${when(o)} · ${esc(where(o))}</span>
+          <span>${when(o)} / ${esc(where(o))}</span>
           <span class="ot-muted">${(o.items || []).map(i => esc(i.name) + ' × ' + i.qty).join(', ')}</span>
           ${o.payment_pending ? '<span class="ot-muted">Платёж в обработке</span>' : ''}
         </span>
@@ -158,7 +162,7 @@ export function renderTicket(root, { api, campus, testTools, escapeText: esc, or
     return `<section class="ot-block ot-pay">
       <div class="ot-line"><h3>Оплатить до ${time(o.pay_by)}</h3><strong data-time="pay"></strong></div>
       <p class="ot-muted">Деньги не списываются.</p>
-      ${bank ? `<p>${methods[bank.method]} · ${rub(bank.amount_rub)}</p>
+      ${bank ? `<p>${methods[bank.method]} / ${rub(bank.amount_rub)}</p>
         ${btn('bank:success', 'Подтвердить оплату', 'btn primary')}
         ${testTools ? `<div class="ot-actions">${btn('bank:fail', 'Отказ банка')}${btn('bank:delay', 'Задержка платежа')}</div>` : ''}
         ${btn('methods', 'Сменить способ оплаты', 'link')}` :
@@ -171,7 +175,7 @@ export function renderTicket(root, { api, campus, testTools, escapeText: esc, or
   function decision(d) {
     if (!d) return '';
     return `<section class="ot-block ot-decision">
-      <h3>${esc(d.text)}</h3>
+      <h3>${esc(foodText(d.text))}</h3>
       <p class="ot-muted">На ответ осталось <strong data-time="answer"></strong>.
         ${d.default_choice ? `Без ответа выберем «${esc(answerLabel(d.default_choice, d))}».` : ''}</p>
       ${d.choices.map((choice, i) => btn('answer:' + choice, esc(answerLabel(choice, d)), i ? 'btn' : 'btn primary')).join('')}
@@ -180,36 +184,42 @@ export function renderTicket(root, { api, campus, testTools, escapeText: esc, or
   function pickup(o) {
     if (o.status && !active.includes(o.status)) return '';
     const ticket = tickets.get(o.order_id);
-    const available = ticket && ticket.ticket_version === o.ticket_version;
+    const available = matchesTicket(o, ticket);
     return `<section class="ot-block ot-pickup">
       ${available ? `<h3>Выдача заказа № ${o.number}</h3>
         <img class="ot-qr" width="188" height="188" alt="QR-код для получения заказа № ${o.number}">
-        <p>${o.status === 'ready' ? 'Покажите QR-код на стойке' : 'Код действует, когда заказ готов'}</p>
+        <p>${o.status === 'ready' ? 'Покажите QR-код при получении' : 'Код действует, когда заказ готов'}</p>
         ${!saved ? '<p class="ot-warning">Не удалось сохранить код на устройстве. Запишите номер и код заказа.</p>' : ''}
         ${showCode ? `<strong class="ot-number">${esc(ticket.short_code)}</strong>` : ''}
         ${btn('code', showCode ? 'Скрыть код' : 'Показать код')}` :
-        '<p>На этом устройстве нет действующего кода заказа.</p>'}
-      ${offline ? '' : confirm === 'renew' || !available ?
-        `<p class="ot-muted">После замены старый код перестанет действовать.</p>
-          <div class="ot-actions">${btn('renew', available ? 'Заменить код' : 'Получить код')}
-          ${available ? btn('dismiss', 'Оставить прежний', 'link') : ''}</div>` :
-        btn('ask-renew', 'Новый код', 'link')}
+        offline ? '<p>Чтобы загрузить код, подключитесь к сети.</p>' :
+        codeError ? `<p role="alert">${esc(codeError)}</p>${btn('retry-code', 'Повторить', 'link')}` :
+        '<p role="status">Загружаем код выдачи…</p>'}
+      ${notice(o)}
     </section>`;
+  }
+  // Уведомление на экран блокировки, пока заказ готовится: можно убрать телефон.
+  function notice(o) {
+    if (offline || !['paid', 'cooking', 'awaiting_decision'].includes(o.status)) return '';
+    if (push === 'checking' || push === 'no-key') return '';
+    if (push === 'on') return '<p class="ot-push ot-push-on">Уведомления включены</p>';
+    if (push !== 'off') return `<p class="ot-push">${esc(pushText[push])}</p>`;
+    return `<div class="ot-push"><p>Пришлём уведомление, когда заказ будет готов, даже при заблокированном экране.</p>
+      ${btn('push', 'Включить уведомления')}</div>`;
   }
   function summary(o) {
     const canCancel = ['awaiting_payment', 'paid', 'awaiting_decision'].includes(o.status);
-    const extraTime = o.status === 'cooking' && o.cancel_until && Date.parse(o.cancel_until) > now();
+    const extraTime = o.status === 'cooking' && o.cancel_until && timestamp(o.cancel_until) > now();
     const paid = o.payments?.some(p => p.status === 'succeeded');
     const actions = (canCancel || extraTime) && !offline;
     return `<section class="ot-block">
       <div class="ot-line" role="status"><h3>Заказ № ${o.number}</h3>${badge(o.status)}</div>
-      <div><strong class="ot-window">${when(o)}</strong><p>${esc(campus.code)} · ${esc(where(o))}
-        ${o.dine ? (o.dine === 'dine_in' ? ' · В зале' : ' · С собой') : ''}</p></div>
+      <div><strong class="ot-window">${when(o)}</strong><p>${esc(campus.code)}, ${esc(where(o))}</p></div>
       ${o.items ? `<div>${lines(o.items)}
         <div class="ot-line ot-total"><strong>Итого</strong><strong>${rub(o.total_rub)}</strong></div></div>` : ''}
       ${(o.payments || []).map(p => `<div class="ot-muted">
-        ${methods[p.method]} · ${paymentState[p.status]} · ${rub(p.amount_rub)}
-        ${p.refunds.map(r => `<p>${refundState[r.status]} · ${rub(r.amount_rub)}</p>`).join('')}</div>`).join('')}
+        ${methods[p.method]} / ${paymentState[p.status]} / ${rub(p.amount_rub)}
+        ${p.refunds.map(r => `<p>${refundState[r.status]} / ${rub(r.amount_rub)}</p>`).join('')}</div>`).join('')}
       ${o.receipts?.length ? `<div>${o.receipts.map(r => receipt(r, o)).join('')}</div>` : ''}
       ${actions ? `<div class="ot-cancel">
         ${extraTime ? `<p>Кухня задерживается. Заказ можно отменить до ${time(o.cancel_until)}.</p>` : ''}
@@ -240,7 +250,7 @@ export function renderTicket(root, { api, campus, testTools, escapeText: esc, or
     } catch {
       if (closed || !root.contains(img)) return;
       img.hidden = true;
-      img.nextElementSibling.textContent = 'QR-код недоступен. Назовите на стойке номер заказа и шестизначный код.';
+      img.nextElementSibling.textContent = 'QR-код недоступен. Назовите номер заказа и шестизначный код.';
     }
   }
 
@@ -248,18 +258,18 @@ export function renderTicket(root, { api, campus, testTools, escapeText: esc, or
     if (!current) return;
     const timer = root.querySelector('[data-time="pay"]');
     if (timer) {
-      const left = Date.parse(current.pay_by) - now();
+      const left = timestamp(current.pay_by) - now();
       timer.textContent = left > 0 ? countdown(left) : isPending(current) ? 'Проверяем платёж' : 'Время вышло';
       const pay = root.querySelector('[data-ticket="pay"]');
       if (pay) pay.disabled = left <= 0 || busy;
     }
     const answer = root.querySelector('[data-time="answer"]');
     if (answer) {
-      const left = Date.parse(current.decision.expires_at) - now();
+      const left = timestamp(current.decision.expires_at) - now();
       answer.textContent = countdown(left);
       for (const button of root.querySelectorAll('.ot-decision button')) button.disabled = left <= 0 || busy;
     }
-    if (current.status === 'cooking' && current.cancel_until && Date.parse(current.cancel_until) <= now())
+    if (current.status === 'cooking' && current.cancel_until && timestamp(current.cancel_until) <= now())
       root.querySelector('.ot-cancel')?.remove();
   }
 
@@ -279,6 +289,7 @@ export function renderTicket(root, { api, campus, testTools, escapeText: esc, or
       ${info ? `<p class="ot-muted" role="status">${esc(info)}</p>` : ''}
       ${current ? detail(current) : history()}
     </section>`;
+    orderSelect(root.querySelector('[data-method]'));
     for (const el of root.querySelectorAll('[data-receipt]')) el.open = opened.has(el.dataset.receipt);
     for (const button of root.querySelectorAll('[data-ticket]')) {
       if (busy) button.disabled = true;
@@ -317,13 +328,26 @@ export function renderTicket(root, { api, campus, testTools, escapeText: esc, or
         if (!active.includes(o.status) && !isPending(o)) tickets.remove(o.order_id);
         else if (changed) {
           const code = tickets.get(o.order_id);
-          if (code?.ticket_version === o.ticket_version) {
+          if (matchesTicket(o, code)) {
             const ok = tickets.save(o, code);
             if (current) saved = ok;
           }
         }
       }
+      const missing = current && active.includes(current.status) && !matchesTicket(current, tickets.get(current.order_id));
       if (changed || reconnect) draw();
+      if (missing && !codeError) {
+        try {
+          const code = await api('/orders/' + current.order_id + '/pickup-token');
+          if (closed || version !== revision) return;
+          if (!matchesTicket(current, code)) throw new Error('Некорректный код выдачи');
+          saved = tickets.save(current, code);
+        } catch (e) {
+          if (closed || version !== revision) return;
+          codeError = e.status === 409 ? e.message : 'Не удалось загрузить код выдачи.';
+        }
+        draw();
+      }
     } catch (e) {
       if (closed || version !== revision) return;
       if (!e.status) {
@@ -362,12 +386,6 @@ export function renderTicket(root, { api, campus, testTools, escapeText: esc, or
       bank = null;
       if (value === 'fail') error = 'Банк отклонил платёж. Попробуйте ещё раз.';
       if (value === 'delay') info = 'Банк обрабатывает платёж. Статус обновится автоматически.';
-    } else if (action === 'renew') {
-      const next = await post('/pickup-token');
-      saved = tickets.save(o, next);
-      current.ticket_version = next.ticket_version;
-      showCode = false;
-      info = 'Код заменён. Старый код больше не действует.';
     } else if (action === 'cancel') {
       current = await post('/cancel');
       syncClock(current);
@@ -387,7 +405,7 @@ export function renderTicket(root, { api, campus, testTools, escapeText: esc, or
     if (action === 'open' || action === 'list' || action === 'receipts') {
       revision++;
       pendingRead = showCode = false;
-      error = info = confirm = '';
+      error = info = confirm = codeError = '';
       bank = null;
       current = action === 'open' ? list.find(o => o.order_id === Number(value)) : null;
       if (current) current = { ...current };
@@ -397,9 +415,19 @@ export function renderTicket(root, { api, campus, testTools, escapeText: esc, or
       refresh();
       return;
     }
+    if (action === 'push') {
+      button.disabled = true;
+      try { push = await enablePush(api); } catch { error = 'Не удалось включить уведомления. Повторите попытку.'; }
+      if (!closed) draw();
+      return;
+    }
+    if (action === 'retry-code') {
+      codeError = '';
+      draw();
+      return refresh();
+    }
     if (action === 'code') showCode = !showCode;
     else if (action === 'methods') bank = null;
-    else if (action === 'ask-renew') confirm = 'renew';
     else if (action === 'ask-cancel') confirm = 'cancel';
     else if (action === 'dismiss') confirm = '';
     else {
@@ -407,7 +435,7 @@ export function renderTicket(root, { api, campus, testTools, escapeText: esc, or
       pendingRead = false;
       busy = true;
       error = info = '';
-      for (const b of root.querySelectorAll('[data-ticket], [data-method]')) b.disabled = true;
+      for (const b of root.querySelectorAll('[data-ticket], [data-method], .order-select')) b.disabled = true;
       try { await mutate(action, value); }
       catch (e) { error = e.message || 'Не удалось сохранить изменения. Повторите попытку.'; }
       finally {
@@ -434,6 +462,10 @@ export function renderTicket(root, { api, campus, testTools, escapeText: esc, or
   }, options);
   draw();
   refresh();
+  pushState(api).then(state => {
+    push = state;
+    if (!closed && !busy && current && ['paid', 'cooking', 'awaiting_decision'].includes(current.status)) draw();
+  });
   if (testTools) api('/me/payment-methods').then(data => {
     savedMethods = data.methods;
     if (savedMethods.length && current?.status === 'awaiting_payment' && !busy) draw();

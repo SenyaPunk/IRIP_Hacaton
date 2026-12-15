@@ -16,6 +16,8 @@ from preorder.errors import error_body
 # \u0000 в JSON, перед которым нечётное число обратных косых: это экранирование, а не текст «\\u0000»
 JSON_NUL = re.compile(rb"(?<!\\)(?:\\\\)*\\u0000")
 MESSAGE = "Недопустимый символ в запросе"
+# Фото блюда — двоичное тело: NUL в нём обычен, в текстовые поля оно не попадает, размер проверяет сам маршрут.
+BINARY_UPLOAD = re.compile(r"/api/v1/admin/menu/[^/]+/photo$")
 
 
 def has_nul(body: bytes) -> bool:
@@ -32,6 +34,9 @@ class RejectNul:
             return
         if "\x00" in scope["path"] or b"%00" in scope["query_string"] or b"\x00" in scope["query_string"]:
             await self.reject(scope, receive, send)
+            return
+        if scope["method"] == "PUT" and BINARY_UPLOAD.search(scope["path"]):  # путь может начинаться с корпуса
+            await self.app(scope, receive, send)
             return
         messages: list[Message] = []
         body = bytearray()

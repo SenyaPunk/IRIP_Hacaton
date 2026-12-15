@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#141414">
+  <title>Табло выдачи / Пульс РТУ МИРЭА</title>
+  <link rel="icon" href="/static/assets/mirea.png">
+  <link rel="preload" href="/static/assets/onest.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/static/pulse.css?v=7">
+  <link rel="stylesheet" href="/static/board.css?v=1">
+  <script type="module" src="/static/board.js?v=3"></script>
+</head>
+<body class="board">
+  <header class="bd-head">
+    <div class="bd-brand">
+      <img src="/static/assets/mirea.png" alt="">
+      <div>
+        <h1 id="bdTitle">Табло выдачи</h1>
+        <p id="bdWhere">Загружаем…</p>
+      </div>
+    </div>
+    <div class="bd-tools">
+      <time id="bdClock" aria-label="Московское время" title="Московское время"></time>
+      <button type="button" class="btn" id="bdStart" title="Звук при готовом заказе и экран без засыпания">
+        <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#bell"></use></svg><span>Начать показ</span>
+      </button>
+      <button type="button" class="btn square" id="bdFull" aria-label="Во весь экран" title="Во весь экран">
+        <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#expand"></use></svg>
+      </button>
+    </div>
+  </header>
+  <p id="bdOffline" class="bd-offline" role="status" hidden>Нет связи с сервером. Обновляем каждые 10 секунд.</p>
+  <main class="bd-columns">
+    <section class="bd-col" aria-labelledby="bdPrepTitle">
+      <h2 id="bdPrepTitle"><span>Готовится</span><output id="bdPrepCount">0</output></h2>
+      <ul id="bdPreparing" class="bd-numbers" aria-live="polite"></ul>
+    </section>
+    <section class="bd-col bd-ready" aria-labelledby="bdReadyTitle">
+      <h2 id="bdReadyTitle"><span>Готово к выдаче</span><output id="bdReadyCount">0</output></h2>
+      <ul id="bdReady" class="bd-numbers" aria-live="assertive"></ul>
+    </section>
+  </main>
+  <footer class="bd-foot" id="bdFoot">Покажите QR-код или назовите номер заказа и код из 6 цифр</footer>
+</body>
+</html>

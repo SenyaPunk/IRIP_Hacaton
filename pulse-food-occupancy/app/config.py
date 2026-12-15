@@ -31,6 +31,7 @@ ORDER_CAMPUS_IDS = frozenset(
 )
 
 # Инструменты отладки работают только при локальном подключении.
+FOOD_OPERATOR_CLOCK = os.getenv("FOOD_OPERATOR_CLOCK", "1").strip().lower() in {"1", "true", "yes", "on"}
 FOOD_TEST_TOOLS = os.getenv("FOOD_TEST_TOOLS", "0").strip().lower() in {"1", "true", "yes", "on"}
 CAMERA_TEST_ENABLED = os.getenv("CAMERA_TEST_ENABLED", "0").strip().lower() in {"1", "true", "yes", "on"}
 MAX_CAMERA_REQUEST_BYTES = 1024 * 1024

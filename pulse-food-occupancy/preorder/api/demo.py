@@ -90,7 +90,7 @@ class ClockIn(BaseModel):
 
 
 @router.post("/clock")
-def post_clock(body: ClockIn, user: TokenUser = Depends(require_role("service_admin")),
+def post_clock(body: ClockIn, request: Request, user: TokenUser = Depends(require_role("service_admin")),
                db: Session = Depends(get_db)) -> dict:
     """Часы демо: нужная минута и скорость. API и воркер перечитывают их по NOTIFY demo_clock, экраны — по событию
     clock, которое хаб рассылает всем открытым экранам (broadcast)."""
@@ -103,15 +103,18 @@ def post_clock(body: ClockIn, user: TokenUser = Depends(require_role("service_ad
         day = moment.astimezone(MSK).date()
     prepare_days(db, day)            # окна и интервалы на день часов: заказ можно оформить сразу, не дожидаясь воркера
     db.commit()
+    request.app.state.clock.set_temporary(None)
     clock.invalidate()               # этот процесс перечитает часы сразу, не дожидаясь своего NOTIFY
     return timer_fields()
 
 
 @router.post("/reset")
-def post_reset(user: TokenUser = Depends(require_role("service_admin")), db: Session = Depends(get_db)) -> dict:
-    """Сброс для текущего корпуса: чистый день, номера с 201, в часы закрытия включится демовремя."""
+def post_reset(request: Request, user: TokenUser = Depends(require_role("service_admin")),
+               db: Session = Depends(get_db)) -> dict:
+    """Сброс для текущего корпуса. Номера начинаются с 201, часы возвращаются к московскому времени."""
     reset_demo(db, real_now().astimezone(MSK).date())
     db.commit()
+    request.app.state.clock.set_temporary(None)
     clock.invalidate()
     return {"reset": True} | timer_fields()
 

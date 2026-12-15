@@ -5,7 +5,7 @@ import os
 import secrets
 import time
 from contextlib import AsyncExitStack, contextmanager
-from datetime import datetime, timedelta
+from datetime import timedelta
 from importlib.resources import files
 from pathlib import Path
 
@@ -15,6 +15,7 @@ from starlette.responses import JSONResponse
 from app import config, database
 from app.auth import order_guest, require_staff, test_tools_allowed
 from app.config import DATA_DIR
+from app.time_utils import parse_moscow_time
 
 log = logging.getLogger(__name__)
 CAMPUSES = ("v78", "s20", "mp1")
@@ -138,18 +139,18 @@ def _sync_halls(campus, service):
     """Свежие замеры используются планировщиком для варианта «В зале»."""
     from preorder.clock import real_now
     from preorder.domain.occupancy import Reading, latest_readings, save_reading, READING_FRESH
-    from preorder.seed import CAMPUS_CANTEENS, COUNTERS
+    from preorder.seed import CAFES
 
     now = real_now()
-    places = {p["id"]: p for p in database.list_canteens(campus)}
+    # Кафе предзаказа связаны с точками загруженности по названию: номера точек в SQLite у стендов разные.
+    places = {p["name"]: p for p in database.list_canteens(campus)}
     with service.state.sessionmaker() as db:
         latest = latest_readings(db)
-        for cafe, place_id in CAMPUS_CANTEENS[campus].items():
-            place = places.get(place_id)
+        for _cafe, _point, _name, _floor, _counter, hall, _cooks, place_name in CAFES[campus]:
+            place = places.get(place_name)
             if not place:
                 continue
-            measured = datetime.fromisoformat(place["updated_at"]).astimezone()
-            hall = COUNTERS[cafe][2]
+            measured = parse_moscow_time(place["updated_at"])
             if not timedelta(0) <= now - measured <= READING_FRESH:
                 continue
             if hall in latest and latest[hall].measured_at >= measured:
@@ -178,7 +179,8 @@ class Orders:
                 if not self.urls:
                     self.urls = await asyncio.to_thread(_databases, self.directory, self.stack)
                 api = await self.stack.enter_async_context(
-                    running(self.urls[campus], self.directory / campus, campus_id=campus)
+                    running(self.urls[campus], self.directory / campus, campus_id=campus,
+                            allow_demo_clock=config.FOOD_TEST_TOOLS)
                 )
                 api.dependency_overrides[token_user] = _bridge_user
                 self.apps[campus] = api
@@ -215,7 +217,9 @@ class Orders:
                 log.exception("Нет свежих данных о залах %s", campus)
         async def send_private(message):
             if message["type"] == "http.response.start":
-                message.setdefault("headers", []).append((b"cache-control", b"private, no-store"))
+                headers = message.setdefault("headers", [])
+                if not any(name.lower() == b"cache-control" for name, _ in headers):
+                    headers.append((b"cache-control", b"private, no-store"))
             await send(message)
 
         await api(scope, receive, send_private)

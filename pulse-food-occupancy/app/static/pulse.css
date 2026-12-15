@@ -65,6 +65,10 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .foodTile .icon { position: absolute; width: 20px; height: 20px; top: 16px; right: 16px }
 .foodTile .icon:first-child { width: 128px; height: 128px; top: 27px; left: -20px; opacity: .23; stroke-width: 1.75 }
 .foodTile:active { filter: brightness(.92) }
+.foodTile .foodBadge { position: absolute; top: 14px; left: 14px; max-width: calc(100% - 56px); padding: 2px 10px; border-radius: 999px; background: #001d4d8c; font-size: 12px; line-height: 20px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; z-index: 1 }
+.foodTile .foodBadge::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: #fff; vertical-align: 1px }
+.foodTile .foodBadge.ready::before { background: var(--green) }
+.foodTile .foodBadge.ask::before { background: var(--red) }
 
 /* Питание */
 .foodTitle, .tools, .btn, .close, .back, .inline, .dialogHead, .cameraResult, .cameraActions { display: flex; align-items: center }
@@ -135,6 +139,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .placeHead { gap: 12px; align-items: flex-start }
 .placeText { flex: 1; min-width: 0; overflow-wrap: anywhere }
 .placeText strong { font-size: 15px }
+.placeFloor { color: var(--muted); font-size: 0.9em; font-weight: 400; white-space: nowrap }
 .placeText small { font-size: 13px; color: var(--muted); display: block; line-height: 20px; margin-top: 2px }
 .free, .moderate { --status: var(--green) }
 .busy { --status: var(--red) }
@@ -159,8 +164,8 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .peak { color: var(--red) }
 .quiet { color: var(--green) }
 #stats p, .hint, #cameraStatus, .staffInfo { color: var(--muted); line-height: 20px }
-#stats p { font-size: 13px; margin-top: 16px }
-#stats .empty { margin: 32px 0; text-align: center }
+#stats p { font-size: 13px; margin-top: 16px; text-align: center }
+#stats .empty { margin: 32px 0 }
 .empty .icon { display: block; margin: 0 auto 16px; width: 32px; height: 32px }
 
 /* Диалоги профиля, прогноза и проверки */
@@ -183,6 +188,14 @@ select, input:not([type=file]) { border: 1px solid var(--border); border-radius:
 .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 20px }
 .staffInfo { font-size: 13px; margin-top: 6px }
 #operator .divider { margin-bottom: 10px }
+#operatorClock .clockRow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+#operatorClock label { margin: 0 }
+#clockStatus { margin-left: auto; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--muted) }
+#clockStatus.active { color: var(--link) }
+.clockControls { margin: 6px 0 8px }
+#orderTime { width: 124px; height: 34px; color-scheme: dark; font-variant-numeric: tabular-nums }
+#restoreTime { min-height: 32px; padding-inline: 5px }
+#clockHint.error { color: var(--red) }
 .inline, .cameraActions { gap: 8px }
 .hint + .inline { margin: 14px 0 }
 details { border-top: 1px solid #ffffff15; padding: 12px 0 }

@@ -1,5 +1,5 @@
 """Выдача у стойки (шаг 9, раздел 7): скан по QR или по номеру с 6-значным кодом, однократная выдача,
-«Новый код» у студента и список стойки.
+повторный показ исходного кода студенту и список стойки.
 
 Выдать заказ можно только по коду: QR (хеш токена) или номер заказа вместе с 6-значным кодом (HMAC).
 Неверные коды считаются по заказу и по терминалу (pickup_attempts) в отдельной короткой транзакции:
@@ -7,26 +7,28 @@
 заказа: второй одновременный «Выдать» ждёт её и получает 409 already_issued.
 """
 
+import hmac
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from cryptography.fernet import InvalidToken
 from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
 
 from preorder.clock import MSK
-from preorder.domain.cafes import floor_label
-from preorder.domain.events import log_action, write_event
+from preorder.domain.cafes import pickup_floor
+from preorder.domain.events import write_event
 from preorder.domain.locks import lock_order
-from preorder.domain.orders import clear_halal_marks
-from preorder.domain.tokens import code_hmac, issue_pickup_token, normalize_code, sha256
+from preorder.domain.orders import FINISHED, clear_halal_marks
+from preorder.domain.tokens import code_hmac, normalize_code, sha256
 from preorder.errors import AppError
+from preorder.idempotency import unseal
 
 ORDER_ATTEMPTS = 5                      # ошибок к одному заказу — и ручной ввод для него закрыт
 ORDER_LOCK = timedelta(minutes=5)
 TERMINAL_ATTEMPTS = 10                  # ошибок за 5 минут на одном терминале — и ручной ввод на нём ждёт минуту
 TERMINAL_WINDOW = timedelta(minutes=5)
 TERMINAL_WAIT = timedelta(minutes=1)
-FINAL = ("issued", "cancelled", "not_picked_up")
 FRESH = {"tea-black": "налейте свежий"}     # пример плана (шаг 9, п. 7)
 STALE_CHECK = "проверьте, можно ли отдать"   # переделать или отдать как есть — правило кафе (раздел 20)
 
@@ -100,8 +102,8 @@ def check_manual_code(engine: Engine, code_secret: str, cafe_id: str, cashier_id
             left = max(ORDER_ATTEMPTS - attempts, 0)
         side.commit()
     if left == 0:
-        raise AppError("too_many_attempts", "Пять неверных кодов: ручной ввод для этого заказа закрыт на 5 минут. "
-                                            "Сканируйте QR или попросите студента нажать «Новый код»")
+        raise AppError("too_many_attempts", "После пяти ошибок ручной ввод закрыт на 5 минут. "
+                                            "Отсканируйте QR-код с экрана студента.")
     message = "Код не подходит" if left is None else f"Код не подходит, осталось {attempts_word(left)}"
     raise AppError("code_mismatch", message, extra={"attempts_left": left})
 
@@ -122,7 +124,7 @@ def terminal_wait(db: Session, cashier_id: int, now: datetime) -> None:
         {"id": cashier_id, "since": now - TERMINAL_WINDOW},
     ).one()
     if row.errors >= TERMINAL_ATTEMPTS and now < row.last + TERMINAL_WAIT:
-        raise AppError("too_many_attempts", "Слишком много неверных кодов: ручной ввод — через минуту. QR работает")
+        raise AppError("too_many_attempts", "Слишком много неверных кодов: ручной ввод - через минуту. QR работает")
 
 
 # --- проверки скана ---------------------------------------------------------------------------------------------------
@@ -131,7 +133,7 @@ def terminal_wait(db: Session, cashier_id: int, now: datetime) -> None:
 def order_at_counter(db: Session, order_id: int):
     return db.execute(
         text("""
-            SELECT o.*, s.starts_at AS pickup_from, s.ends_at AS pickup_to, c.floor, c.counter_label
+            SELECT o.*, s.starts_at AS pickup_from, s.ends_at AS pickup_to, c.point_id, c.floor, c.counter_label
               FROM orders o JOIN pickup_slots s ON s.id = o.pickup_slot_id JOIN cafes c ON c.id = o.cafe_id
              WHERE o.id = :id
         """),
@@ -140,9 +142,10 @@ def order_at_counter(db: Session, order_id: int):
 
 
 def check_issuable(order, token, cafe_id: str) -> None:
-    """Отказы со своими текстами из раздела 7; заказ чужого кафе — с этажом и стойкой, код не гасится."""
+    """При сканировании в другом кафе подсказываем, где забрать заказ, и сохраняем код."""
     if order.cafe_id != cafe_id:
-        raise AppError("wrong_cafe", f"Заказ ждёт на этаже {floor_label(order.floor)}, стойка {order.counter_label}",
+        floor = pickup_floor(order.point_id, order.floor, order.counter_label)
+        raise AppError("wrong_cafe", f"Заказ ждёт на этаже {floor}",
                        extra={"floor": order.floor, "counter": order.counter_label})
     if order.status == "issued" or token.used_at is not None:
         issued_at = order.issued_at or token.used_at
@@ -156,7 +159,7 @@ def check_issuable(order, token, cafe_id: str) -> None:
     if order.status == "awaiting_decision":
         raise AppError("decision_open", "Ждём ответа студента")
     if token.revoked_at is not None:
-        raise AppError("token_revoked", "Этот код заменён. Попросите открыть заказ заново")
+        raise AppError("token_revoked", "Код недействителен. Проверьте заказ в разделе «Мои заказы».")
     if order.status in ("paid", "cooking"):
         extra = {"misissued": order.misissued_at is not None}
         message = f"Готовится, будет к {hhmm(order.pickup_from)}"
@@ -192,9 +195,9 @@ def counter_card(db: Session, order, now: datetime) -> dict:
         "number": order.number,
         "shelf_code": order.shelf_code,
         "bags": order.bags,
-        "headline": " · ".join(head),
+        "headline": " / ".join(head),
         "dine": "dine_in" if order.dine_in else "takeaway",
-        "where": "В зале — выложить на поднос" if order.dine_in else "С собой",
+        "where": "В зале - выложить на поднос" if order.dine_in else "С собой",
         "pickup_from": order.pickup_from.isoformat(),
         "pickup_to": order.pickup_to.isoformat(),
         "early": now < order.pickup_from,
@@ -212,7 +215,7 @@ def waiting_note(item, now: datetime) -> str | None:
     waited = int((now - item.ready_at).total_seconds() // 60)
     if waited <= item.ready_hold_min:
         return None
-    return f"{item.name_snapshot} ждёт {minutes_text(waited)} — {FRESH.get(item.dish_id, STALE_CHECK)}"
+    return f"{item.name_snapshot} ждёт {minutes_text(waited)} - {FRESH.get(item.dish_id, STALE_CHECK)}"
 
 
 def minutes_text(n: int) -> str:
@@ -232,7 +235,7 @@ def issue(db: Session, engine: Engine, code_secret: str, order_id: int, cafe_id:
     """«Выдать № 184»: код гаснет, «Выдан», ячейка свободна — одной транзакцией со строки заказа."""
     token = find_token(db, engine, code_secret, cafe_id, cashier_id, code, now)
     if token.order_id != order_id:
-        raise AppError("token_not_found", "Этот код от другого заказа — отсканируйте заново")
+        raise AppError("token_not_found", "Этот код от другого заказа - отсканируйте заново")
     lock_order(db, order_id)                     # порядок замков везде один: заказ, кафе, токен
     order = order_at_counter(db, order_id)
     token = db.execute(text("SELECT * FROM pickup_tokens WHERE id = :id FOR UPDATE"), {"id": token.id}).one()
@@ -246,7 +249,7 @@ def issue(db: Session, engine: Engine, code_secret: str, order_id: int, cafe_id:
         {"id": token.id, "order_id": order_id, "now": now},
     ).first()
     if used is None:                             # проверка выше уже назвала бы причину; сюда не попадаем
-        raise AppError("token_revoked", "Этот код заменён. Попросите открыть заказ заново")
+        raise AppError("token_revoked", "Код недействителен. Проверьте заказ в разделе «Мои заказы».")
     issued = db.execute(
         text("""
             UPDATE orders SET status = 'issued', issued_at = :now, issued_by = :cashier_id
@@ -265,7 +268,7 @@ def issue(db: Session, engine: Engine, code_secret: str, order_id: int, cafe_id:
     clear_halal_marks(db, order_id)              # отметка «халяль» стирается сразу после выдачи (раздел 17)
     write_event(db, issued, "ready", "issued", f"cashier:{cashier_id}", now)
     return {"order_id": order_id, "number": order.number, "status": "issued", "issued_at": now.isoformat(),
-            "shelf_code": order.shelf_code, "text": "Приятного аппетита! Чек — в разделе Чеки"}
+            "shelf_code": order.shelf_code, "text": "Приятного аппетита! Чек - в разделе Чеки"}
 
 
 def account_pickup(db: Session, order, now: datetime) -> None:
@@ -276,25 +279,34 @@ def account_pickup(db: Session, order, now: datetime) -> None:
     db.execute(text("UPDATE orders SET early_slot_id = NULL WHERE id = :id"), {"id": order.id})
 
 
-# --- «Новый код» и список стойки ----------------------------------------------------------------------------------------
-
-
-def renew_token(db: Session, code_secret: str, user_id: int, order_id: int, now: datetime) -> dict:
-    """«Новый код»: старый гаснет, ticket_version растёт, счётчик ошибок ручного ввода начинается заново."""
-    order = lock_order(db, order_id)
-    if order is None or order.user_id != user_id:
+def pickup_ticket(db: Session, code_secret: str, user_id: int, order_id: int) -> dict:
+    """Показ кода ничего не меняет, включая лимит попыток. Для старых заказов берём последнюю версию."""
+    row = db.execute(text("""
+        SELECT o.number, o.status, o.ticket_version, t.token_hash, t.short_code_hash,
+               i.response->'body'->>'pickup_token' AS qr, i.response->'body'->>'short_code' AS digits
+          FROM orders o
+          LEFT JOIN pickup_tokens t ON t.order_id = o.id AND t.used_at IS NULL AND t.revoked_at IS NULL
+          LEFT JOIN idempotency_keys i ON i.user_id = o.user_id
+           AND i.response->'body'->>'order_id' = CAST(o.id AS text)
+           AND i.response->'body'->>'ticket_version' = CAST(o.ticket_version AS text)
+           AND i.response->'body'->>'pickup_token' IS NOT NULL
+         WHERE o.id = :id AND o.user_id = :user_id
+    """), {"id": order_id, "user_id": user_id}).first()
+    if row is None:
         raise AppError("not_found", "Заказ не найден")
-    active = db.execute(text("SELECT id FROM pickup_tokens WHERE order_id = :id AND used_at IS NULL "
-                             "AND revoked_at IS NULL FOR UPDATE"), {"id": order_id}).first()
-    if order.status in FINAL or active is None:
-        raise AppError("invalid_transition", "Код этого заказа уже не действует: выдавать нечего")
-    db.execute(text("UPDATE pickup_tokens SET revoked_at = :now WHERE id = :id"), {"id": active.id, "now": now})
-    token, short_code = issue_pickup_token(db, code_secret, order_id, now)
-    version = db.execute(text("UPDATE orders SET ticket_version = ticket_version + 1 WHERE id = :id "
-                              "RETURNING ticket_version"), {"id": order_id}).scalar_one()
-    log_action(db, order, "new_code", "student", now)
-    return {"order_id": order_id, "number": order.number, "ticket_version": version,
-            "pickup_token": token, "short_code": short_code}
+    if row.status in FINISHED or row.token_hash is None:
+        raise AppError("invalid_transition", "Код этого заказа уже не действует.")
+    if row.qr and row.digits:
+        try:
+            ticket = unseal({"pickup_token": row.qr, "short_code": row.digits}, code_secret)
+        except (InvalidToken, UnicodeDecodeError):
+            pass
+        else:
+            if (hmac.compare_digest(sha256(ticket["pickup_token"]), row.token_hash)
+                    and hmac.compare_digest(code_hmac(code_secret, order_id, ticket["short_code"]), row.short_code_hash)):
+                return {"order_id": order_id, "number": row.number, "ticket_version": row.ticket_version, **ticket}
+    # У заказов старой версии без Idempotency-Key сохранились только необратимые хеши.
+    raise AppError("invalid_transition", "Код недоступен. Откройте заказ на устройстве, где он был оформлен.")
 
 
 def pickup_queue(db: Session, cafe_id: str, now: datetime) -> dict:

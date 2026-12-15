@@ -22,7 +22,7 @@ from preorder.domain.cancel import student_cancel
 from preorder.domain.locks import lock_order
 from preorder.domain.occupancy import crowded, expire_stale_queues, free_shares
 from preorder.domain.orders import OrderRequest, create_order, order_view, orders_list
-from preorder.domain.pickup import renew_token
+from preorder.domain.pickup import pickup_ticket
 from preorder.domain.routing import CartItem, choose_option, load_offers, load_student, option_view
 from preorder.errors import AppError
 
@@ -45,6 +45,7 @@ class QuoteIn(BaseModel):
     dine: Literal["takeaway", "dine_in"] = "takeaway"
     exclude_allergens: list[str] = Field(default_factory=list, max_length=20)   # нигде не сохраняется
     cart_version: int | None = None           # экран показывает только ответ с последней версией корзины
+    point: str | None = Field(default=None, min_length=1, max_length=32)   # точка питания: Юник, Панда-кафе…
 
     @model_validator(mode="after")
     def wanted_for_scheduled(self):
@@ -77,7 +78,8 @@ def post_quotes(body: QuoteIn, user: TokenUser = Depends(require_role("student")
     dine_in = body.dine == "dine_in"
     available = set() if schedule else None
     options, blocking = choose_option(db, items, load_student(db, user.id), body.mode, body.wanted, now,
-                                      body.allow_earlier, dine_in, frozenset(body.exclude_allergens), available)
+                                      body.allow_earlier, dine_in, frozenset(body.exclude_allergens), available,
+                                      point=body.point)
     offers = load_offers(db, now)
     shares = free_shares(db, real_now(), now) if dine_in else {}
     result = timer_fields() | {
@@ -95,14 +97,14 @@ def post_quotes(body: QuoteIn, user: TokenUser = Depends(require_role("student")
 @router.post("/orders", status_code=201)
 def post_order(body: OrderIn, request: Request, user: TokenUser = Depends(require_role("student")),
                db: Session = Depends(get_db)) -> JSONResponse:
-    """«Оформить»: заказ, резерв до срока оплаты и QR-код. Токен и код приходят только в этом ответе."""
-    idem = idempotency.begin(db, request, user.id, body.model_dump(mode="json"))
+    """Создать заказ и сохранить код для последующего показа владельцу."""
+    idem = idempotency.begin(db, request, user.id, body.model_dump(mode="json"), keep_response=True)
     if idem.replay is not None:
         return with_fresh_timer(idem.replay)
     req = OrderRequest(
         items=body.cart(), mode=body.mode, wanted=body.wanted, allow_earlier=body.allow_earlier,
         dine_in=body.dine == "dine_in", exclude_allergens=frozenset(body.exclude_allergens),
-        cafe_id=body.cafe_id, pickup_from=body.pickup_from, shown_total_rub=body.shown_total_rub,
+        cafe_id=body.cafe_id, pickup_from=body.pickup_from, shown_total_rub=body.shown_total_rub, point=body.point,
     )
     order = create_order(db, request.app.state.settings.code_secret, load_student(db, user.id), req, clock.now())
     return idem.save(201, order | timer_fields())
@@ -142,12 +144,9 @@ def cancel_my_order(order_id: int, request: Request, user: TokenUser = Depends(r
     return idem.save(200, order_view(db, order_id, user.id) | timer_fields())
 
 
-@router.post("/orders/{order_id}/pickup-token")
-def new_pickup_token(order_id: int, request: Request, user: TokenUser = Depends(require_role("student")),
-                     db: Session = Depends(get_db)) -> JSONResponse:
-    """«Новый код»: старый QR и 6-значный код гаснут сразу, счётчик ошибок ручного ввода обнуляется."""
-    idem = idempotency.begin(db, request, user.id, {"order_id": order_id})
-    if idem.replay is not None:
-        return idem.replay
-    ticket = renew_token(db, request.app.state.settings.code_secret, user.id, order_id, clock.now())
-    return idem.save(200, ticket | timer_fields())
+@router.get("/orders/{order_id}/pickup-token")
+def get_pickup_ticket(order_id: int, request: Request, user: TokenUser = Depends(require_role("student")),
+                      db: Session = Depends(get_db)) -> JSONResponse:
+    """Показать владельцу тот же QR и тот же шестизначный код активного заказа."""
+    ticket = pickup_ticket(db, request.app.state.settings.code_secret, user.id, order_id)
+    return JSONResponse(ticket, headers={"Cache-Control": "private, no-store"})

@@ -8,7 +8,8 @@ from typing import Iterator, Optional
 
 from app import config
 from app.config import DB_PATH
-from app.models import compute_status, utc_now_iso
+from app.models import compute_status
+from app.time_utils import moscow_now, moscow_now_iso, parse_moscow_time
 
 
 def _hash_password(password: str, *, salt: str | None = None, rounds: int = 600_000) -> str:
@@ -113,6 +114,7 @@ def init_db(db_path: Optional[Path] = None) -> None:
             """
         )
         _seed_if_empty(conn)
+        _upgrade_v78_points(conn)
         _configure_staff(conn)
 
 
@@ -140,7 +142,7 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
 
     canteen_count = conn.execute("SELECT COUNT(*) FROM canteens").fetchone()[0]
     if canteen_count == 0:
-        now = utc_now_iso()
+        now = moscow_now_iso()
         seed_canteens = [
             ("v78", "Столовая №1", "Главный корпус, 2 этаж", 120, 46, "camera_sim", now),
             ("v78", "Буфет у главного входа", "Холл 1 этажа, правое крыло", 45, 38, "camera_sim", now),
@@ -161,40 +163,27 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
         # чтобы в демо можно было показать заглушку при недостатке данных!
         # Профили по часам 9..18 (доля заполненности 0..1)
         hourly_profiles = {
-            1: {9: 0.25, 10: 0.42, 11: 0.58, 12: 0.90, 13: 0.72, 14: 0.85, 15: 0.48, 16: 0.30, 17: 0.22, 18: 0.15},
-            2: {9: 0.40, 10: 0.68, 11: 0.55, 12: 0.92, 13: 0.60, 14: 0.80, 15: 0.52, 16: 0.35, 17: 0.20, 18: 0.12},
+            1: V78_PROFILES["Юник (-1 этаж)"],
+            2: V78_PROFILES["Юник (1 этаж)"],
             3: {9: 0.20, 10: 0.35, 11: 0.50, 12: 0.84, 13: 0.88, 14: 0.65, 15: 0.38, 16: 0.26, 17: 0.18, 18: 0.10},
             5: {9: 0.30, 10: 0.55, 11: 0.45, 12: 0.78, 13: 0.86, 14: 0.58, 15: 0.34, 16: 0.22, 17: 0.16, 18: 0.10},
         }
-        day_multipliers = {0: 1.00, 1: 0.96, 2: 1.04, 3: 0.98, 4: 0.85, 5: 0.55}
-
         rows_to_insert = []
-        base_dt = datetime.now() - timedelta(days=14)
         canteens_map = {
             r["id"]: r["capacity"]
             for r in conn.execute("SELECT id, capacity FROM canteens").fetchall()
         }
 
         for canteen_id, profile in hourly_profiles.items():
-            cap = canteens_map[canteen_id]
-            for dow, mult in day_multipliers.items():
-                for hour, ratio in profile.items():
-                    # По 2 исторических замера на каждый час каждого учебного дня
-                    for week_idx, jitter in enumerate((-0.04, 0.04)):
-                        occ = int(round(cap * max(0.05, min(0.98, ratio * mult + jitter))))
-                        occ = max(0, min(occ, cap))
-                        rec_dt = (base_dt + timedelta(days=dow + week_idx * 7)).replace(
-                            hour=hour, minute=15, second=0, microsecond=0
-                        )
-                        rows_to_insert.append(
-                            (canteen_id, occ, cap, dow, hour, "historical_seed", rec_dt.isoformat(timespec="seconds"))
-                        )
+            rows_to_insert.extend(_history_rows(canteen_id, canteens_map[canteen_id], profile))
 
         # Точка #4 — всего 2 замера (меньше MIN_FORECAST_SAMPLES = 5) для демонстрации заглушки
         if 4 in canteens_map:
             cap4 = canteens_map[4]
-            rows_to_insert.append((4, 4, cap4, 0, 12, "manual_init", now))
-            rows_to_insert.append((4, 6, cap4, 0, 13, "manual_init", now))
+            monday = _history_start()
+            for hour, occupied in ((12, 4), (13, 6)):
+                stamp = monday.replace(hour=hour).isoformat(timespec="seconds")
+                rows_to_insert.append((4, occupied, cap4, 0, hour, "manual_init", stamp))
 
         conn.executemany(
             """
@@ -202,6 +191,75 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
             VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             rows_to_insert,
+        )
+
+
+# Прежние названия позволяют сохранить привязку камер и историю каждого зала после обновления.
+V78_POINTS = [
+    (("Юник · 1 этаж", "Буфет у главного входа"), "Юник (1 этаж)", "Холл 1 этажа, у главного входа", 45, 1),
+    (("Юник · −1 этаж", "Столовая №1"), "Юник (-1 этаж)", "Этаж -1, у гардероба", 120, 2),
+    ((), "Панда-кафе", "1 этаж, левое крыло", 40, 3),
+    ((), "Столовая", "Этаж -1, центральный зал", 150, 4),
+]
+# При обновлении неполной базы любой из залов В-78 может создаваться впервые.
+V78_PROFILES = {
+    "Юник (1 этаж)": {9: 0.40, 10: 0.68, 11: 0.55, 12: 0.92, 13: 0.60, 14: 0.80, 15: 0.52, 16: 0.35, 17: 0.20, 18: 0.12},
+    "Юник (-1 этаж)": {9: 0.25, 10: 0.42, 11: 0.58, 12: 0.90, 13: 0.72, 14: 0.85, 15: 0.48, 16: 0.30, 17: 0.22, 18: 0.15},
+    "Панда-кафе": {9: 0.15, 10: 0.30, 11: 0.55, 12: 0.95, 13: 0.80, 14: 0.70, 15: 0.45, 16: 0.35, 17: 0.25, 18: 0.15},
+    "Столовая": {9: 0.20, 10: 0.25, 11: 0.45, 12: 0.92, 13: 0.95, 14: 0.75, 15: 0.40, 16: 0.25, 17: 0.15, 18: 0.10},
+}
+DAY_MULTIPLIERS = {0: 1.00, 1: 0.96, 2: 1.04, 3: 0.98, 4: 0.85, 5: 0.55}
+
+
+def _history_start() -> datetime:
+    """Понедельник первой из двух полных учебных недель перед текущей."""
+    now = moscow_now()
+    return (now - timedelta(days=14 + now.weekday())).replace(hour=0, minute=15, second=0, microsecond=0)
+
+
+def _history_rows(canteen_id: int, capacity: int, profile: dict[int, float]) -> list[tuple]:
+    """По два замера на каждый час учебного дня за две прошлые недели: «Когда людно» работает сразу."""
+    rows, base_dt = [], _history_start()
+    for dow, mult in DAY_MULTIPLIERS.items():
+        for hour, ratio in profile.items():
+            for week_idx, jitter in enumerate((-0.04, 0.04)):
+                occ = max(0, min(int(round(capacity * max(0.05, min(0.98, ratio * mult + jitter)))), capacity))
+                rec_dt = base_dt + timedelta(days=dow + week_idx * 7, hours=hour)
+                rows.append((canteen_id, occ, capacity, dow, hour, "historical_seed",
+                             rec_dt.isoformat(timespec="seconds")))
+    return rows
+
+
+def _upgrade_v78_points(conn: sqlite3.Connection) -> None:
+    """Переименовать кафе В-78 в «Юник» и добавить Панда-кафе и Столовую. Повторный запуск ничего не меняет."""
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(canteens)")}
+    if "position" not in columns:
+        conn.execute("ALTER TABLE canteens ADD COLUMN position INTEGER NOT NULL DEFAULT 100")
+    if conn.execute("SELECT 1 FROM campuses WHERE id = 'v78'").fetchone() is None:
+        return
+    for previous, name, hint, capacity, position in V78_POINTS:
+        for candidate in (name, *previous):
+            row = conn.execute("SELECT id FROM canteens WHERE campus_id = 'v78' AND name = ?", (candidate,)).fetchone()
+            if row is not None:
+                break
+        if row is not None:
+            conn.execute("UPDATE canteens SET name = ?, location_hint = ?, position = ? WHERE id = ?",
+                         (name, hint, position, row["id"]))
+            continue
+        occupied = int(capacity * 0.3)
+        cur = conn.execute(
+            """
+            INSERT INTO canteens(campus_id, name, location_hint, capacity, occupied, source, updated_at, position)
+            VALUES ('v78', ?, ?, ?, ?, 'camera_sim', ?, ?)
+            """,
+            (name, hint, capacity, occupied, moscow_now_iso(), position),
+        )
+        conn.executemany(
+            """
+            INSERT INTO occupancy_logs(canteen_id, occupied, capacity, day_of_week, hour, source, recorded_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            _history_rows(cur.lastrowid, capacity, V78_PROFILES[name]),
         )
 
 
@@ -218,7 +276,7 @@ def authenticate_user(username: str, password: str, db_path: Optional[Path] = No
         token = secrets.token_urlsafe(24)
         conn.execute(
             "INSERT INTO sessions(token, username, created_at) VALUES (?, ?, ?)",
-            (token, row["username"], utc_now_iso()),
+            (token, row["username"], moscow_now_iso()),
         )
         return {
             "token": token,
@@ -277,7 +335,7 @@ def _format_canteen_row(row: sqlite3.Row, active_stream_ids: set[int]) -> dict:
         "status_label": label,
         "source": row["source"],
         "stream_active": row["id"] in active_stream_ids,
-        "updated_at": row["updated_at"],
+        "updated_at": parse_moscow_time(row["updated_at"]).isoformat(),
     }
 
 
@@ -295,7 +353,7 @@ def list_canteens(
                 FROM canteens c
                 JOIN campuses p ON p.id = c.campus_id
                 WHERE c.campus_id = ?
-                ORDER BY c.id
+                ORDER BY c.position, c.id
                 """,
                 (campus_id,),
             ).fetchall()
@@ -305,7 +363,7 @@ def list_canteens(
                 SELECT c.*, p.code AS campus_code
                 FROM canteens c
                 JOIN campuses p ON p.id = c.campus_id
-                ORDER BY c.campus_id, c.id
+                ORDER BY c.campus_id, c.position, c.id
                 """
             ).fetchall()
         return [_format_canteen_row(r, active) for r in rows]
@@ -343,7 +401,7 @@ def create_canteen(
         campus = conn.execute("SELECT id FROM campuses WHERE id = ?", (campus_id,)).fetchone()
         if not campus:
             return None
-        now = utc_now_iso()
+        now = moscow_now_iso()
         cur = conn.execute(
             """
             INSERT INTO canteens(campus_id, name, location_hint, capacity, occupied, source, updated_at)
@@ -367,7 +425,7 @@ def update_canteen_occupancy(
     0 <= occupied <= capacity.
     В БД записывается только обезличенное число (без фото и ПДн).
     """
-    now_dt = datetime.now()
+    now_dt = moscow_now()
     now_iso = now_dt.isoformat(timespec="seconds")
     with get_conn(db_path) as conn:
         row = conn.execute("SELECT id, capacity FROM canteens WHERE id = ?", (canteen_id,)).fetchone()
@@ -396,7 +454,7 @@ def update_canteen_capacity(
     db_path: Optional[Path] = None,
 ) -> Optional[dict]:
     """Меняет вместимость точки и при необходимости подрезает occupied <= new_capacity."""
-    now_iso = utc_now_iso()
+    now_iso = moscow_now_iso()
     with get_conn(db_path) as conn:
         row = conn.execute("SELECT id, occupied FROM canteens WHERE id = ?", (canteen_id,)).fetchone()
         if not row:

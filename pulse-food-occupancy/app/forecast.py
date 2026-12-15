@@ -1,10 +1,10 @@
-from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
 from app.config import MIN_FORECAST_SAMPLES
 from app.database import get_conn
 from app.models import ForecastHourPoint, ForecastOut, compute_status
+from app.time_utils import moscow_now
 
 DAY_NAMES = [
     "Понедельник",
@@ -19,7 +19,7 @@ DAY_NAMES = [
 
 def build_forecast(
     canteen_id: int,
-    day_of_week: int,
+    day_of_week: Optional[int] = None,
     db_path: Optional[Path] = None,
 ) -> Optional[ForecastOut]:
     """
@@ -28,6 +28,9 @@ def build_forecast(
     - выделяет пиковый час и ближайшее «тихое» окно;
     - при недостатке данных (< MIN_FORECAST_SAMPLES) возвращает понятную заглушку.
     """
+    now = moscow_now()
+    if day_of_week is None:
+        day_of_week = now.weekday()
     if day_of_week < 0 or day_of_week > 6:
         raise ValueError("day_of_week должен быть от 0 (Пн) до 6 (Вс)")
 
@@ -100,7 +103,6 @@ def build_forecast(
     # Ближайшее «тихое» окно:
     # если выбран сегодняшний день — ищем среди оставшихся часов (>= текущего часа) самый тихий вариант (<50% или минимум);
     # для другого дня — самый тихий час среди дневных часов (10..17), иначе общий минимум.
-    now = datetime.now()
     if day_of_week == now.weekday():
         upcoming = [p for p in points if p.hour >= now.hour]
         candidates = upcoming if upcoming else points

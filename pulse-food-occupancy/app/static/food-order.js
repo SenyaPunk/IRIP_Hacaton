@@ -1,6 +1,7 @@
-import { renderStaffOrders } from './order-staff.js';
-import { renderTicket } from './order-ticket.js';
-import { renderMenu } from './order-menu.js';
+import { renderStaffOrders } from './order-staff.js?v=3';
+import { renderTicket } from './order-ticket.js?v=3';
+import { renderMenu } from './order-menu.js?v=4';
+import { foodText } from './food-labels.js';
 
 export function orderApi(campusId, token) {
   const base = '/api/preorder/' + encodeURIComponent(campusId) + '/api/v1';
@@ -8,12 +9,14 @@ export function orderApi(campusId, token) {
     const headers = { 'X-Food-Account': account };
     if (token) headers.Authorization = 'Bearer ' + token;
     if (idempotent) headers['Idempotency-Key'] = idempotent === true ? crypto.randomUUID() : idempotent;
-    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    // Фото блюда уходит как есть, остальные тела запросов - JSON.
+    const raw = typeof Blob !== 'undefined' && body instanceof Blob;
+    if (body !== undefined) headers['Content-Type'] = raw ? body.type || 'application/octet-stream' : 'application/json';
     let response, data;
     try {
       response = await fetch(base + path, {
         method: method || (body === undefined ? 'GET' : 'POST'),
-        headers, body: JSON.stringify(body), cache: 'no-store',
+        headers, body: raw ? body : JSON.stringify(body), cache: 'no-store',
       });
       if (response.status === 204) return null;
       data = await response.json();
@@ -22,15 +25,19 @@ export function orderApi(campusId, token) {
     }
     if (!response.ok) {
       const detail = typeof data.detail === 'string' ? data.detail : null;
-      const error = new Error(data.error?.message || detail || 'Не удалось выполнить запрос. Проверьте данные.');
+      let message = foodText(data.error?.message || detail || 'Не удалось выполнить запрос. Проверьте данные.');
+      if (campusId === 'v78' && data.error?.code === 'wrong_cafe') {
+        message = message.replace(/, стойка [АБ](?=\.|$)/, '');
+      }
+      const error = new Error(message);
       throw Object.assign(error, { code: data.error?.code, status: response.status, body: data });
     }
     return data;
   };
 }
 
-export function renderOrder(root, { campus, staff, escapeText, token, testTools = false, account }) {
-  const context = { campus, testTools, account, escapeText, api: orderApi(campus.id, token) };
+export function renderOrder(root, { campus, staff, escapeText, token, testTools = false, account, openHistory }) {
+  const context = { campus, testTools, account, escapeText, token, api: orderApi(campus.id, token) };
   if (staff) return renderStaffOrders(root, context);
 
   let dispose;
@@ -43,6 +50,7 @@ export function renderOrder(root, { campus, staff, escapeText, token, testTools 
   }
   const menu = repeat => show(renderMenu, { repeat, ticket });
   const ticket = order => show(renderTicket, { order, back: () => menu(), repeat: menu });
-  menu();
+  if (openHistory) ticket();
+  else menu();
   return () => dispose?.();
 }

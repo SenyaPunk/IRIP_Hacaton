@@ -8,7 +8,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time as wall_time, timedelta
 from zoneinfo import ZoneInfo
 
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -16,6 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 MSK = ZoneInfo("Europe/Moscow")
+OPERATOR_DURATION = timedelta(hours=1)
 RELOAD_SECONDS = 2          # раз в 2 секунды перечитываем demo_clock на случай потерянного NOTIFY
 
 DemoState = tuple[datetime, datetime, float]   # (anchor_real, anchor_demo, speed)
@@ -34,8 +35,28 @@ class Clock:
         self._real_now = real_now
         self._state: DemoState | None = None
         self._loaded_at: float | None = None
+        # Настройка оператора живёт в экземпляре корпуса и не переживает перезапуск.
+        self._temporary: DemoState | None = None
+
+    def set_temporary(self, value: wall_time | None) -> None:
+        if value is None:
+            self._temporary = None
+            return
+        real = self._real_now()
+        start = datetime.combine(real.astimezone(MSK).date(), value, tzinfo=MSK)
+        self._temporary = (real, start, 1)
+
+    def temporary_until(self) -> datetime | None:
+        state = self._temporary
+        if state is None:
+            return None
+        end = state[0] + OPERATOR_DURATION
+        return end.astimezone(MSK) if self._real_now() < end else None
 
     def _current_state(self) -> DemoState | None:
+        temporary = self._temporary
+        if temporary is not None and self._real_now() < temporary[0] + OPERATOR_DURATION:
+            return temporary
         if self._loaded_at is None or time.monotonic() - self._loaded_at > RELOAD_SECONDS:
             self._state, self._loaded_at = self._load_state(), time.monotonic()
         return self._state
@@ -68,6 +89,10 @@ def now() -> datetime:
 
 def speed() -> float:
     return _clock.get().speed()
+
+
+def temporary_until() -> datetime | None:
+    return _clock.get().temporary_until()
 
 
 def invalidate() -> None:

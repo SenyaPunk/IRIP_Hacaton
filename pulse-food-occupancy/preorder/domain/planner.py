@@ -51,7 +51,7 @@ def starts(d, a_start, T, now, pay_min):
 def plan_order(dishes, T, now, kitchen, assembly_by_cook=True, horizon=20, pay_min=2, budget=20000):
     """План заказа к выдаче в интервал [T, T + SLOT) или None, если плана нет."""
     if not assembly_by_cook:
-        raise NotImplementedError("сборка кассиром — этап «Пилот», раздел 4")
+        raise NotImplementedError("сборка кассиром - этап «Пилот», раздел 4")
     plan = greedy_plan(dishes, T, now, kitchen, horizon, pay_min)
     if plan is None:                               # жадный проход может ошибиться — перебираем с возвратом
         plan = search_plan(dishes, T, now, kitchen, horizon, pay_min, budget)

@@ -261,7 +261,7 @@ def order_card(order, items: list, segments: list, now: datetime) -> dict:
 
 def shelf_hint(order, assembly: datetime | None, now: datetime) -> str | None:
     if order.dine_in:
-        return "В зале — без ячейки"
+        return "В зале - без ячейки"
     if order.shelf_code:
         return f"Поставьте в {order.shelf_code}" if order.status != "ready" else f"Ячейка {order.shelf_code}"
     if order.status == "cooking" and assembly is not None and assembly <= now:
@@ -276,10 +276,10 @@ def plan_text(items: list, segments: list) -> str:
     for seg in segments:
         if seg.kind == "dish" and seg.order_item_id in names:
             starts.setdefault(seg.order_item_id, []).append(hhmm(seg.starts_at))
-    parts = [f"{names[item_id]} — {', '.join(times)}" for item_id, times in starts.items()]
+    parts = [f"{names[item_id]} - {', '.join(times)}" for item_id, times in starts.items()]
     assembly = next((s for s in segments if s.kind == "assembly"), None)
     if assembly is not None:
-        parts.append(f"сборка — {hhmm(assembly.starts_at)}")
+        parts.append(f"сборка - {hhmm(assembly.starts_at)}")
     parts = [p[:1].lower() + p[1:] if n else p for n, p in enumerate(parts)]
     return ", ".join(parts)
 
@@ -297,7 +297,7 @@ def set_aside_list(orders: list, items: dict) -> list[dict]:
         lines = [line[:1].lower() + line[1:] if n else line for n, line in enumerate(lines)]
         result.append({"order_id": order.id, "number": order.number,
                        "items": [{"name": i.name_snapshot, "qty": i.qty} for i in waiting],
-                       "text": f"{', '.join(lines)} — № {order.number}"})
+                       "text": f"{', '.join(lines)} - № {order.number}"})
     return result
 
 
@@ -348,7 +348,7 @@ def over_limit(db: Session, cafe_id: str, now: datetime) -> list[dict]:
         """),
         {"cafe_id": cafe_id, "since": window_start(now)},
     ).all()
-    return [{"window": f"{hhmm(r.starts_at)}–{hhmm(r.ends_at)}", "lane": r.lane, "used_min": int(r.used),
+    return [{"window": f"{hhmm(r.starts_at)}-{hhmm(r.ends_at)}", "lane": r.lane, "used_min": int(r.used),
              "cap_min": r.lane_cap_min, "text": "Сверх лимита"} for r in rows]
 
 

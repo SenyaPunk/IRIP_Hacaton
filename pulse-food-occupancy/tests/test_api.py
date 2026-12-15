@@ -1,4 +1,5 @@
 import io
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from PIL import Image
@@ -7,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from app import config, database
 from app.main import app
+from preorder import clock
 
 
 @pytest.fixture()
@@ -35,10 +37,66 @@ def test_health_and_seed_data(client: TestClient):
     assert len(campuses) == 3
 
     canteens = client.get("/api/canteens").json()
-    assert len(canteens) == 5
+    assert len(canteens) == 7
+    # В-78: два зала Юника с общим меню, Панда-кафе и Столовая — по порядку, как в меню студента.
+    v78 = [c["name"] for c in client.get("/api/canteens?campus_id=v78").json()]
+    assert v78 == ["Юник (1 этаж)", "Юник (-1 этаж)", "Панда-кафе", "Столовая"]
+    for point in client.get("/api/canteens?campus_id=v78").json()[2:]:
+        forecast = client.get(f"/api/canteens/{point['id']}/forecast?day_of_week=0").json()
+        assert forecast["has_enough_data"], point["name"]
     for c in canteens:
         assert 0 <= c["occupied"] <= c["capacity"]
         assert c["free"] == c["capacity"] - c["occupied"]
+
+
+def test_moscow_midnight_and_forecast(client, monkeypatch):
+    # В UTC ещё воскресенье, в Москве уже начался понедельник.
+    monkeypatch.setattr(clock, "real_now", lambda: datetime(2026, 12, 13, 21, 5, tzinfo=UTC))
+    stamp = "2026-12-14T00:05:00+03:00"
+    assert client.get("/api/health").json()["server_now"] == stamp
+    assert database.update_canteen_occupancy(1, 10, "camera")["updated_at"] == stamp
+    with database.get_conn() as db:
+        row = db.execute("SELECT day_of_week, hour, recorded_at FROM occupancy_logs ORDER BY id DESC LIMIT 1").fetchone()
+        assert tuple(row) == (0, 0, stamp)
+    forecast = client.get("/api/canteens/1/forecast").json()
+    assert (forecast["day_of_week"], forecast["quiet_hour"]) == (0, 0)
+
+    monkeypatch.setattr(clock, "real_now", lambda: datetime(2026, 12, 14, 13, 20, tzinfo=UTC))
+    assert client.get("/api/canteens/1/forecast").json()["quiet_hour"] == 16
+
+
+def test_moscow_seed_and_legacy_timestamps(client):
+    with database.get_conn() as db:
+        for day, hour, stamp in db.execute("SELECT day_of_week, hour, recorded_at FROM occupancy_logs"):
+            when = datetime.fromisoformat(stamp)
+            assert when.utcoffset() == timedelta(hours=3)
+            assert (when.weekday(), when.hour) == (day, hour)
+        db.execute("UPDATE canteens SET updated_at='2026-12-14T00:05:00' WHERE id=1")
+        db.execute("UPDATE canteens SET updated_at='2026-12-13T21:05:00Z' WHERE id=2")
+    for hall in (1, 2):
+        assert client.get(f"/api/canteens/{hall}").json()["updated_at"] == "2026-12-14T00:05:00+03:00"
+    with database.get_conn() as db:
+        assert db.execute("SELECT updated_at FROM canteens WHERE id=1").fetchone()[0] == "2026-12-14T00:05:00"
+
+
+def test_upgrade_partial_v78_preserves_existing_hall_and_restores_missing_one(client: TestClient):
+    with database.get_conn() as db:
+        db.execute("DELETE FROM canteens WHERE name = 'Юник (1 этаж)'")
+        db.execute("UPDATE canteens SET name = 'Столовая №1', occupied = 17 WHERE name = 'Юник (-1 этаж)'")
+        original = db.execute("SELECT id FROM canteens WHERE name = 'Столовая №1'").fetchone()[0]
+
+    database.init_db()
+    halls = client.get("/api/canteens?campus_id=v78").json()
+    assert [c["name"] for c in halls] == ["Юник (1 этаж)", "Юник (-1 этаж)", "Панда-кафе", "Столовая"]
+    assert (halls[1]["id"], halls[1]["occupied"]) == (original, 17)
+    forecast = f"/api/canteens/{halls[0]['id']}/forecast?day_of_week=0"
+    assert client.get(forecast).json()["total_samples"] == 20
+    with database.get_conn() as db:
+        db.execute("UPDATE canteens SET name = 'Юник · 1 этаж' WHERE id = ?", (halls[0]["id"],))
+        db.execute("UPDATE canteens SET name = 'Юник · −1 этаж' WHERE id = ?", (halls[1]["id"],))
+    database.init_db()
+    assert client.get("/api/canteens?campus_id=v78").json() == halls
+    assert client.get(forecast).json()["total_samples"] == 20
 
 
 def test_guest_cookie_and_same_origin_only(client: TestClient):

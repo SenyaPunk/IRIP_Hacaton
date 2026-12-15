@@ -155,7 +155,7 @@ def question_text(kind: str, T: datetime | None, amount: int | None, expires_at:
                 f"Ответьте до {expires_at:%H:%M}")
     if kind == "keep_both_orders":
         return (f"Оплата пришла после срока, а у вас уже есть новый заказ. Оставить и этот заказ или вернуть "
-                f"деньги? Выдача — {T:%H:%M}–{T + timedelta(minutes=SLOT):%H:%M}, ответьте до {expires_at:%H:%M}")
+                f"деньги? Выдача - {T:%H:%M}-{T + timedelta(minutes=SLOT):%H:%M}, ответьте до {expires_at:%H:%M}")
     return ""
 
 

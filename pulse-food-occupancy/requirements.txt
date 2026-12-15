@@ -15,6 +15,9 @@ alembic>=1.13
 pydantic-settings>=2.6
 PyJWT>=2.10
 cryptography>=44
+# Web Push: уведомление на экран блокировки, когда заказ готов или нужен ответ.
+pywebpush==2.5.0
+py-vapid==1.9.6
 tzdata
 # Опционально (для разбора видео .mp4 и прямого чтения веб-камеры / RTSP):
 # opencv-python-headless>=4.10.0
