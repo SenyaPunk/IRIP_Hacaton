@@ -7,11 +7,11 @@
   <title>Сервисы · Пульс РТУ МИРЭА</title>
   <link rel="icon" href="/static/assets/mirea.png">
   <link rel="preload" href="/static/assets/onest.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/static/pulse.css?v=5">
+  <link rel="stylesheet" href="/static/pulse.css?v=6">
   <link rel="stylesheet" href="/static/food-order.css">
   <link rel="stylesheet" href="/static/order-ticket.css">
   <link rel="stylesheet" href="/static/order-staff.css">
-  <script type="module" src="/static/pulse.js?v=5"></script>
+  <script type="module" src="/static/pulse.js?v=6"></script>
 </head>
 <body>
   <header class="shell">
@@ -53,6 +53,9 @@
           </div>
           <div class="tools">
             <button type="button" class="btn" id="cameraTest" aria-label="Тест камеры" title="Тест камеры" aria-haspopup="dialog" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#camera"></use></svg><span>Тест камеры</span></button>
+            <button type="button" class="btn" id="staffEntry" aria-label="Вход для сотрудников" aria-haspopup="dialog" aria-controls="accountDialog" hidden>
+              <span>Вход для сотрудников</span><span>Сотрудникам</span><span>Вход</span>
+            </button>
             <button type="button" class="btn square" id="manage" hidden aria-label="Панель оператора" title="Панель оператора" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#settings"></use></svg></button>
           </div>
         </div>
@@ -99,14 +102,11 @@
       <h2 id="accountTitle">Профиль</h2>
       <button class="close" type="button" data-dismiss aria-label="Закрыть"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"></use></svg></button>
     </div>
-    <details id="staffLogin">
-      <summary>Вход для сотрудников</summary>
-      <form id="login">
-        <label>Логин<input name="username" autocomplete="username" required></label>
-        <label>Пароль<input type="password" name="password" autocomplete="current-password" required></label>
-        <button type="submit" class="btn primary">Войти</button>
-      </form>
-    </details>
+    <form id="login" method="post" hidden>
+      <label>Логин<input name="username" autocomplete="username" value="staff" required></label>
+      <label>Пароль<input type="password" name="password" autocomplete="current-password" required></label>
+      <button type="submit" class="btn primary">Войти</button>
+    </form>
     <p class="notice" id="accountError" role="alert" hidden></p>
     <button class="btn block" id="openStaff" hidden>Панель оператора</button>
     <button class="link block" id="logout" hidden>Выйти</button>
