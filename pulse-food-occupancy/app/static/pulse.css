@@ -73,6 +73,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .toolbar h1 { font-size: 14px; line-height: 22px }
 .back { padding-block: 8px }
 .tools { grid-area: 1 / -2; justify-self: end; gap: 8px }
+#staffEntry span:not(:first-child) { display: none }
 .btn, .close { justify-content: center; gap: 8px; white-space: nowrap; border-radius: 6px; min-height: 32px; padding: 4px 15px }
 .btn { border: 1px solid var(--border); background: var(--surface) }
 .square, .close { width: 32px; padding: 0 }
@@ -170,9 +171,7 @@ dialog::backdrop { background: #0009 }
 .close { color: #aaa }
 #forecastDialog #placeName { font-size: 14px; color: #c0c0c0 }
 #accountDialog { width: min(408px,calc(100% - 32px)) }
-#staffLogin { margin-top: 16px }
-#staffLogin summary { cursor: pointer; color: var(--link) }
-#login { display: grid; gap: 14px; padding-top: 16px }
+#login { display: grid; gap: 14px }
 #login input { display: block; margin-top: 4px; font-size: 16px }
 #freeSeats { font-size: 13px; margin-top: 4px }
 .block { width: 100%; margin-top: 16px }
@@ -243,6 +242,10 @@ details form { margin-top: 12px }
 @media (pointer: coarse) {
   #campusOptions button { min-height: 44px }
 }
+@media (max-width: 767px) {
+  #staffEntry span:first-child { display: none }
+  #staffEntry span:nth-child(2) { display: inline }
+}
 @media (max-width: 575px) {
   .tiles { grid-template-columns: repeat(2,minmax(0,1fr)) }
   .toolbar { grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px }
@@ -264,10 +267,12 @@ details form { margin-top: 12px }
   .toolbar .btn:not(.square) { padding-inline: 5px; gap: 4px }
   #campusAddress { display: none }
   #campusShort { display: block }
-}
-@media (max-width: 374px) {
   #cameraTest span { display: none }
   #cameraTest { width: 32px }
+}
+@media (max-width: 374px) {
+  #staffEntry span:nth-child(2) { display: none }
+  #staffEntry span:last-child { display: inline }
 }
 @media (max-width: 359px) {
   .placeFoot { gap: 4px }

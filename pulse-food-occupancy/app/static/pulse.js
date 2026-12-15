@@ -30,9 +30,8 @@ for (const dialog of document.querySelectorAll('dialog')) {
   });
 }
 
-async function api(path, method = 'GET', body) {
+async function api(path, method = 'GET', body, token = localStorage.getItem(tokenKey)) {
   const headers = {};
-  const token = localStorage.getItem(tokenKey);
   if (token) headers.Authorization = 'Bearer ' + token;
   if (body && !(body instanceof FormData)) {
     headers['Content-Type'] = 'application/json';
@@ -41,7 +40,7 @@ async function api(path, method = 'GET', body) {
   const response = await fetch('/api/' + path, { method, headers, body });
   const result = await response.json();
   if (!response.ok) {
-    if (response.status === 401 && method !== 'GET' && path !== 'auth/login') setSession(null);
+    if (response.status === 401 && method !== 'GET' && path !== 'auth/login' && token === state.token) setSession(null);
     const msg = typeof result.detail === 'string' ? result.detail : 'Проверьте введённые данные.';
     throw new Error(msg);
   }
@@ -54,21 +53,24 @@ function setSession(session) {
   if (state.token) localStorage.setItem(tokenKey, state.token);
   else localStorage.removeItem(tokenKey);
   const staff = state.user?.role === 'staff';
-  if (state.campus && location.hash === '#order') prepareOrder();
+  if (currentlyOrdering()) prepareOrder();
   $('roleLabel').textContent = staff ? 'Оператор' : 'Студент';
   $('openStaff').hidden = !staff || !isFood;
   $('logout').hidden = !state.token;
   $('manage').hidden = !staff;
-  $('staffLogin').hidden = staff;
-  $('accountTitle').textContent = staff ? 'Оператор' : 'Студент';
+  $('staffEntry').hidden = staff;
+  $('login').hidden = staff;
+  $('accountTitle').textContent = staff ? 'Оператор' : 'Вход для сотрудников';
 }
 
 function profile() {
   $('accountError').hidden = true;
   $('accountDialog').showModal();
+  if (!$('login').hidden) $('login').elements.password.focus();
 }
 $('profile').onclick = profile;
-$('manage').onclick = () => state.user?.role === 'staff' ? openStaff() : profile();
+$('staffEntry').onclick = profile;
+$('manage').onclick = openStaff;
 $('openStaff').onclick = openStaff;
 
 async function logout() {
@@ -82,7 +84,6 @@ $('logout').onclick = async () => {
 
 $('accountDialog').addEventListener('close', () => {
   $('login').reset();
-  $('staffLogin').open = false;
 });
 $('login').onsubmit = async event => {
   event.preventDefault();
@@ -92,13 +93,18 @@ $('login').onsubmit = async event => {
   $('accountError').hidden = true;
   try {
     const session = await api('auth/login', 'POST', Object.fromEntries(new FormData(form)));
-    if (!$('accountDialog').open) return;
+    if (!$('accountDialog').open || session.user.role !== 'staff') {
+      await api('auth/logout', 'POST', undefined, session.token).catch(() => {});
+      if (!$('accountDialog').open) return;
+      throw new Error('Для входа нужна учётная запись сотрудника.');
+    }
     setSession(session);
     $('accountDialog').close();
-    if (session.user.role === 'staff' && isFood && location.hash !== '#order') openStaff();
+    if (isFood && !currentlyOrdering()) openStaff();
   } catch (error) {
     $('accountError').textContent = error.message;
     $('accountError').hidden = false;
+    form.elements.password.select();
   } finally { submit.disabled = false; }
 };
 
@@ -175,6 +181,10 @@ function restoreCampus() {
   const campus = state.campuses.find(c => c.id === saved);
   if (saved && !campus) localStorage.removeItem(campusKey);
   selectCampus(campus);
+}
+
+function currentlyOrdering() {
+  return state.campus && location.hash === '#order';
 }
 
 function showFoodSection() {
@@ -615,7 +625,7 @@ async function initFood() {
       state.account = health.order_guest;
       state.testTools = health.test_tools_enabled === true;
       $('simulate').hidden = !state.testTools;
-      if (location.hash === '#order' && state.campus) {
+      if (currentlyOrdering()) {
         $('error').hidden = true;
         prepareOrder();
       }
