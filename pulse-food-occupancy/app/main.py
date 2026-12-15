@@ -1,15 +1,16 @@
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile, status
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import UploadFile as FormFile
 
-from app.auth import _extract_token, require_staff, require_user
-from app.config import MAX_UPLOAD_BYTES
+from app import config
+from app.auth import _extract_token, is_local_request, order_guest, require_staff, require_user, test_tools_allowed
 from app.cv_counter import PRIVACY_NOTE, detector, stream_manager
 from app.database import (
     authenticate_user,
@@ -23,7 +24,9 @@ from app.database import (
     update_canteen_occupancy,
 )
 from app.forecast import build_forecast
+from app.order_service import Orders, order_enabled
 from app.models import (
+    CameraTestOut,
     CampusOut,
     CanteenCreateRequest,
     CanteenOut,
@@ -43,11 +46,17 @@ ALLOWED_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 ALLOWED_VIDEO_EXTS = {".mp4", ".avi", ".mov", ".mkv"}
 
 
+orders = Orders()
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
-    yield
-    stream_manager.stop_all()
+    try:
+        yield
+    finally:
+        stream_manager.stop_all()
+        await orders.close()
 
 
 app = FastAPI(
@@ -60,35 +69,70 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Открытый CORS для удобной интеграции с фронтендом и модулем предзаказа команды
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
+app.mount("/api/preorder/{campus_id}", orders, name="preorder")
+
 
 @app.get("/", include_in_schema=False)
-def serve_index():
+@app.get("/services", include_in_schema=False)
+@app.get("/services/food", include_in_schema=False)
+def serve_index(request: Request):
     index_file = STATIC_DIR / "index.html"
     if not index_file.exists():
         raise HTTPException(status_code=404, detail="UI не найден")
-    return FileResponse(str(index_file))
+    response = FileResponse(str(index_file))
+    order_guest(request, response)
+    return response
+
+
+def _camera_test_allowed(request: Request) -> bool:
+    return config.CAMERA_TEST_ENABLED and is_local_request(request)
 
 
 @app.get("/api/health")
-def health():
+def health(request: Request, response: Response):
     return {
         "status": "ok",
         "detector": detector.backend_name,
         "active_streams": sorted(stream_manager.active_ids()),
         "privacy": PRIVACY_NOTE,
+        "camera_test_enabled": _camera_test_allowed(request),
+        "test_tools_enabled": test_tools_allowed(request),
+        "order_guest": order_guest(request, response),
     }
+
+
+@app.post("/api/camera-test/count", response_model=CameraTestOut, include_in_schema=False)
+async def camera_test_count(
+    request: Request,
+    mode: Literal["photo", "live"] = Query(default="photo"),
+    crowded: bool = Query(default=False),
+):
+    """Локальный тест без записи в БД. Ожидается один JPEG в multipart-поле file."""
+    if not _camera_test_allowed(request):
+        raise HTTPException(status_code=404, detail="Проверка камеры недоступна.")
+
+    # Ограничиваем весь запрос до разбора формы, чтобы Starlette не переносил кадр на диск.
+    try:
+        length = int(request.headers.get("content-length", ""))
+    except ValueError:
+        raise HTTPException(status_code=411, detail="Не указан размер кадра.")
+    if length > config.MAX_CAMERA_REQUEST_BYTES:
+        raise HTTPException(status_code=413, detail="Размер запроса с кадром превышает 1 МБ.")
+    async with request.form(max_files=1, max_fields=0) as form:
+        frame = form.get("file")
+        if not isinstance(frame, FormFile) or frame.content_type != "image/jpeg":
+            raise HTTPException(status_code=415, detail="Передайте один кадр JPEG в поле file.")
+        data = await frame.read()
+
+    try:
+        return await run_in_threadpool(
+            detector.preview_camera_frame, data, live=(mode == "live"), crowded=crowded and mode == "live",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # ============================ АВТОРИЗАЦИЯ ============================
@@ -99,7 +143,7 @@ def login(payload: LoginRequest):
     if not result:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Неверный логин или пароль. Проверьте тестовые учётные данные.",
+            detail="Неверный логин или пароль.",
         )
     return result
 
@@ -120,7 +164,7 @@ def logout(user: dict = Depends(require_user), authorization: str | None = Heade
 
 @app.get("/api/campuses", response_model=list[CampusOut])
 def api_campuses():
-    return list_campuses()
+    return [{**campus, "order_enabled": order_enabled(campus["id"])} for campus in list_campuses()]
 
 
 @app.get("/api/canteens", response_model=list[CanteenOut])
@@ -235,17 +279,17 @@ async def api_count_from_media(
     data = await file.read()
     if not data:
         raise HTTPException(status_code=400, detail="Загруженный файл пуст.")
-    if len(data) > MAX_UPLOAD_BYTES:
+    if len(data) > config.MAX_UPLOAD_BYTES:
         raise HTTPException(
             status_code=413,
-            detail=f"Файл слишком большой (максимум {MAX_UPLOAD_BYTES // (1024 * 1024)} МБ).",
+            detail=f"Файл слишком большой (максимум {config.MAX_UPLOAD_BYTES // (1024 * 1024)} МБ).",
         )
 
     try:
         if ext in ALLOWED_IMAGE_EXTS:
-            raw_count, frames, backend = detector.count_image_bytes(data)
+            raw_count, frames, backend = await run_in_threadpool(detector.count_image_bytes, data)
         else:
-            raw_count, frames, backend = detector.count_video_bytes(data, suffix=ext)
+            raw_count, frames, backend = await run_in_threadpool(detector.count_video_bytes, data, suffix=ext)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -273,10 +317,13 @@ async def api_count_from_media(
 
 @app.post("/api/canteens/{canteen_id}/stream/start")
 def api_start_stream(
+    request: Request,
     canteen_id: int,
     payload: StreamStartRequest,
     _: dict = Depends(require_staff),
 ):
+    if payload.mode == "simulator" and not test_tools_allowed(request):
+        raise HTTPException(status_code=404, detail="Не найдено")
     try:
         label = stream_manager.start_stream(
             canteen_id,
