@@ -7,8 +7,11 @@
   <title>Сервисы · Пульс РТУ МИРЭА</title>
   <link rel="icon" href="/static/assets/mirea.png">
   <link rel="preload" href="/static/assets/onest.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/static/pulse.css">
-  <script type="module" src="/static/pulse.js"></script>
+  <link rel="stylesheet" href="/static/pulse.css?v=5">
+  <link rel="stylesheet" href="/static/food-order.css">
+  <link rel="stylesheet" href="/static/order-ticket.css">
+  <link rel="stylesheet" href="/static/order-staff.css">
+  <script type="module" src="/static/pulse.js?v=5"></script>
 </head>
 <body>
   <header class="shell">
@@ -18,7 +21,7 @@
       <a href="/services" class="selected" aria-current="true" aria-label="Сервисы"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#services"></use></svg><span>Сервисы</span></a>
       <a href="https://pulse.mirea.ru/scanner" class="scanner" rel="noopener noreferrer" target="_blank" aria-label="QR-сканер в Пульсе"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#scan"></use></svg></a>
       <a href="https://pulse.mirea.ru/services/group" rel="noopener noreferrer" target="_blank" aria-label="Учебная группа в Пульсе"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#group"></use></svg><span>Учебная группа</span></a>
-      <button id="profile" class="profile" aria-label="Демопрофиль" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#user"></use></svg><span id="roleLabel">Студент</span></button>
+      <button id="profile" class="profile" aria-label="Профиль" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#user"></use></svg><span id="roleLabel">Студент</span></button>
     </nav>
   </header>
 
@@ -50,8 +53,11 @@
           </div>
           <div class="tools">
             <button type="button" class="btn" id="cameraTest" aria-label="Тест камеры" title="Тест камеры" aria-haspopup="dialog" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#camera"></use></svg><span>Тест камеры</span></button>
-            <button type="button" class="btn square" id="manage" aria-label="Настройки сервиса" title="Роль и управление" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#more"></use></svg></button>
+            <button type="button" class="btn square" id="manage" hidden aria-label="Панель оператора" title="Панель оператора" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#settings"></use></svg></button>
           </div>
+        </div>
+        <div id="cameraLoadError" class="notice" role="alert" hidden>
+          Не удалось загрузить тест камеры. <button type="button" class="link" id="reloadCamera">Обновить страницу</button>
         </div>
         <div id="error" class="notice" role="alert" hidden></div>
         <div id="campusContent" hidden>
@@ -69,6 +75,7 @@
                 <h2 class="divider">Когда людно</h2>
                 <div id="forecast">
                   <h3 id="placeName"></h3>
+                  <div class="hint" id="freeSeats"></div>
                   <div id="days" class="segmented" role="group" aria-label="День недели"></div>
                   <div id="stats" aria-live="polite"></div>
                 </div>
@@ -89,17 +96,20 @@
   </dialog>
   <dialog id="accountDialog" aria-labelledby="accountTitle">
     <div class="dialogHead">
-      <h2 id="accountTitle">Демопрофиль</h2>
+      <h2 id="accountTitle">Профиль</h2>
       <button class="close" type="button" data-dismiss aria-label="Закрыть"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"></use></svg></button>
     </div>
-    <p class="hint">Выберите роль для проверки сервиса «Питание». Учётная запись МИРЭА не требуется.</p>
-    <div class="roles">
-      <button type="button" data-role="student"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#user"></use></svg><span>Студент<small>Свободные места и прогноз</small></span><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#check"></use></svg></button>
-      <button type="button" data-role="staff"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#settings"></use></svg><span>Оператор<small>Управление загрузкой и вместимостью</small></span><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#check"></use></svg></button>
-    </div>
+    <details id="staffLogin">
+      <summary>Вход для сотрудников</summary>
+      <form id="login">
+        <label>Логин<input name="username" autocomplete="username" required></label>
+        <label>Пароль<input type="password" name="password" autocomplete="current-password" required></label>
+        <button type="submit" class="btn primary">Войти</button>
+      </form>
+    </details>
     <p class="notice" id="accountError" role="alert" hidden></p>
     <button class="btn block" id="openStaff" hidden>Панель оператора</button>
-    <button class="link block" id="logout" hidden>Выйти из демопрофиля</button>
+    <button class="link block" id="logout" hidden>Выйти</button>
   </dialog>
   <dialog id="operator" aria-labelledby="staffTitle">
     <div class="dialogHead">
@@ -120,9 +130,9 @@
       </form>
     </div>
     <h3 class="divider">Источник данных</h3>
-    <p class="hint">Поток меняет число занятых мест каждые 3 секунды. Для проверки без записи используйте «Тест камеры».</p>
+    <p class="hint">Поток меняет число занятых мест каждые 3 секунды.</p>
     <div class="inline">
-      <button class="btn" id="simulate">Запустить симулятор</button>
+      <button class="btn" id="simulate" hidden>Запустить симулятор</button>
       <button class="btn" id="stopStream">Остановить</button>
     </div>
     <details>

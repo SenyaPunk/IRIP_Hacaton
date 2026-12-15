@@ -245,8 +245,8 @@ def test_live_preview_mode_uses_fast_pass_and_closeup_rescue(monkeypatch):
 def test_camera_test_endpoint_accepts_live_mode_query(client, monkeypatch):
     seen = []
 
-    def fake_preview(data, *, live=False):
-        seen.append(live)
+    def fake_preview(data, *, live=False, crowded=False):
+        seen.append((live, crowded))
         return cv_counter.CameraTestOut(count=1, detector="mock", boxes=[])
 
     monkeypatch.setattr(main.detector, "preview_camera_frame", fake_preview)
@@ -262,7 +262,51 @@ def test_camera_test_endpoint_accepts_live_mode_query(client, monkeypatch):
     )
     assert r_live.status_code == 200
     assert r_photo.status_code == 200
-    assert seen == [True, False]
+    for mode in ("live", "photo"):
+        assert client.post(
+            f"{URL}?mode={mode}&crowded=1",
+            files={"file": ("frame.jpg", jpeg(), "image/jpeg")},
+        ).status_code == 200
+    assert seen == [(True, False), (False, False), (True, True), (False, False)]
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_crowd_refinement_preserves_initial_detections_on_empty_zoom(monkeypatch, live):
+    detector = PeopleDetector()
+    initial = np.array([[x, .1, x + .04, .2, .8] for x in np.linspace(.02, .92, 10)])
+    calls = []
+
+    def infer(frame, target, threshold):
+        calls.append(target)
+        return initial if len(calls) == 1 else np.empty((0, 5))
+
+    monkeypatch.setattr(detector, "_onnx_pass", infer)
+    method = detector._detect_onnx_live_rgb if live else detector._detect_onnx_rgb
+    boxes = method(np.zeros((720, 1280, 3), dtype=np.uint8))
+    assert len(boxes) == 10
+    assert calls[1] > calls[0]
+
+
+@pytest.mark.parametrize("people", [9, 12])
+def test_live_hint_counts_current_frame_in_one_pass(monkeypatch, people):
+    detector = PeopleDetector()
+    calls = []
+
+    def infer(frame, target, threshold):
+        calls.append(target)
+        return np.array([[x, .1, x + .05, .26, .8] for x in np.linspace(.02, .92, people)])
+
+    monkeypatch.setattr(detector, "_onnx_pass", infer)
+    result = detector._detect_onnx_live_rgb(np.zeros((540, 960, 3), dtype=np.uint8), crowded=True)
+    assert len(result) == people
+    assert calls == [cv_counter.LIVE_CROWD_SIZE]
+
+
+def test_merge_crowd_rejects_part_of_a_person_but_keeps_another_row():
+    initial = np.array([[.4, .1, .5, .28, .8], [.4, .25, .51, .42, .78]])
+    detail = np.array([[.41, .11, .46, .18, .24], [.54, .12, .62, .27, .61]])
+    merged = cv_counter._merge_crowd(initial, detail)
+    np.testing.assert_allclose(merged, np.vstack([initial, detail[1]]))
 
 
 @pytest.mark.parametrize("fixture_name", ["jackets_wide.jpg", "jacket_closeup.jpg", "empty_cafe.jpg"])
@@ -283,11 +327,11 @@ def test_onnx_pass_rejects_jacket_on_chair_distractor_conflict():
             # один уверенный реальный человек (0.91) рядом -> остаётся.
             raw = np.zeros((1, 84, 3), dtype=np.float32)
             _, _, h, w = inputs["images"].shape
-            # 0: куртка на стуле (person=0.52, area=0.25)
-            raw[0, :4, 0] = [w * 0.30, h * 0.50, w * 0.40, h * 0.62]
+            # Площадь ниже порога крупных предметов, проверяем именно конфликт со стулом.
+            raw[0, :4, 0] = [w * 0.30, h * 0.50, w * 0.20, h * 0.35]
             raw[0, 4, 0] = 0.52
             # 1: тот же стул (class 56 -> channel 60, score=0.47)
-            raw[0, :4, 1] = [w * 0.30, h * 0.54, w * 0.36, h * 0.54]
+            raw[0, :4, 1] = [w * 0.30, h * 0.54, w * 0.18, h * 0.315]
             raw[0, 4 + 56, 1] = 0.47
             # 2: настоящий человек (person=0.91)
             raw[0, :4, 2] = [w * 0.78, h * 0.50, w * 0.25, h * 0.60]

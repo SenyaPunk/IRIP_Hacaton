@@ -121,8 +121,6 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 #orderPanel { --page-index: 1 }
 #foodPages .place:focus-visible { outline-offset: -2px }
 #campusContent.swiping { user-select: none; cursor: grabbing }
-.orderPlaceholder { padding: clamp(48px, 12vh, 120px) 12px; text-align: center }
-.orderPlaceholder p { margin: 6px auto 0; max-width: 400px }
 .layout { display: grid; grid-template-columns: 1fr 1fr; gap: 28px }
 .layout > * { min-width: 0 }
 .divider { display: flex; align-items: center; gap: 16px; margin: 24px 0 16px; font-weight: 500 }
@@ -172,13 +170,11 @@ dialog::backdrop { background: #0009 }
 .close { color: #aaa }
 #forecastDialog #placeName { font-size: 14px; color: #c0c0c0 }
 #accountDialog { width: min(408px,calc(100% - 32px)) }
-.roles { display: grid; gap: 10px; margin-top: 18px }
-.roles button { display: flex; gap: 12px; align-items: center; border: 1px solid var(--border); border-radius: 8px; padding: 12px }
-.roles small { display: block; color: var(--muted); font-size: 12px; line-height: 18px }
-.roles .icon { width: 20px; height: 20px }
-.roles .icon:last-child { margin-left: auto; color: var(--link) }
-.roles [aria-pressed=false] .icon:last-child { visibility: hidden }
-.roles [aria-pressed=true] { border-color: var(--primary); background: #1668dc0c }
+#staffLogin { margin-top: 16px }
+#staffLogin summary { cursor: pointer; color: var(--link) }
+#login { display: grid; gap: 14px; padding-top: 16px }
+#login input { display: block; margin-top: 4px; font-size: 16px }
+#freeSeats { font-size: 13px; margin-top: 4px }
 .block { width: 100%; margin-top: 16px }
 .notice, #staffMessage { margin-top: 16px; border-radius: 6px; padding: 10px 12px; background: #163424; color: #95deaa; overflow-wrap: anywhere }
 .notice, #staffMessage.error { color: #ffaaa6; background: #421c1d }
@@ -212,7 +208,7 @@ details form { margin-top: 12px }
   #campusOptions button[aria-checked=false]:hover { background: var(--line) }
   .nav a:not(.selected):hover, .nav button:hover, .link:hover, .back:hover, .breadcrumb a:hover, summary:hover { color: #80b8ff }
   .foodTile:hover { filter: brightness(1.07) }
-  .btn:not(:disabled):hover, .roles button:hover { border-color: var(--blue) }
+  .btn:not(:disabled):hover { border-color: var(--blue) }
   .place:hover { border-color: #505050 }
   .btn.primary:hover { background: #176ede }
   #foodSections a:hover { color: #fff }

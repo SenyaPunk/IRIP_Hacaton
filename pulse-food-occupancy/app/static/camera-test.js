@@ -1,12 +1,10 @@
 // Локальная проверка не привязана к выбранной столовой.
-import { createLiveCountFilter } from './camera-count.js';
+import { createLiveCountFilter, createLiveProfile } from './camera-count.js?v=2';
 
 const LIVE_SAMPLE_INTERVAL_MS = 85;
 const LIVE_STALE_FADE_MS = 1400;
 const TRACK_HOLD_MS = 380;
 const MAX_FRAME_EDGE = 1280;
-const LIVE_MAX_EDGE = 800;
-const FAST_LIVE_EDGE = 640;
 
 const dialog = document.getElementById('cameraDialog');
 const part = name => dialog.querySelector('#camera' + name);
@@ -222,21 +220,20 @@ function stop(message = 'Камера выключена') {
   toggle.textContent = 'Запустить';
 }
 
-async function analyze(source, signal, mirror = false) {
+async function analyze(source, signal, { mirror = false, original } = {}) {
   const live = source === video;
   const frame = document.createElement('canvas');
   const context = frame.getContext('2d');
   const encode = quality => new Promise(done => frame.toBlob(done, 'image/jpeg', quality));
   const filterCount = createLiveCountFilter();
-  let maxEdge = live ? LIVE_MAX_EDGE : MAX_FRAME_EDGE;
-  let slowStreak = 0;
-  let fastStreak = 0;
+  const nextProfile = createLiveProfile();
+  let profile = nextProfile();
 
   while (!signal.aborted && dialog.open) {
     const width = live ? video.videoWidth : source.width;
     const height = live ? video.videoHeight : source.height;
     if (!width || !height) throw new Error('Не удалось получить кадр.');
-    const scale = Math.min(1, maxEdge / Math.max(width, height));
+    const scale = Math.min(1, (live ? profile.edge : MAX_FRAME_EDGE) / Math.max(width, height));
     const frameWidth = Math.max(1, Math.round(width * scale));
     const frameHeight = Math.max(1, Math.round(height * scale));
     if (frame.width !== frameWidth || frame.height !== frameHeight) {
@@ -246,7 +243,9 @@ async function analyze(source, signal, mirror = false) {
     stage.style.aspectRatio = `${frameWidth} / ${frameHeight}`;
     const capturedAt = performance.now();
     context.drawImage(source, 0, 0, frame.width, frame.height);
-    let jpeg = await encode(live ? 0.80 : 0.87);
+    // У подходящего JPEG сохраняем детали дальнего ряда без повторного сжатия.
+    const useOriginal = !live && scale === 1 && original?.type === 'image/jpeg' && original.size <= 1_000_000;
+    let jpeg = useOriginal ? original : await encode(live ? profile.quality : 0.87);
     if (jpeg?.size > 1_000_000) jpeg = await encode(0.68);
     if (signal.aborted || !dialog.open) return;
     if (!jpeg || jpeg.size > 1_000_000) throw new Error('Не удалось подготовить кадр.');
@@ -257,7 +256,7 @@ async function analyze(source, signal, mirror = false) {
       if (!signal.aborted) stop('Сервер не ответил. Попробуйте ещё раз.');
     }, 15000);
     try {
-      const endpoint = `/api/camera-test/count?mode=${live ? 'live' : 'photo'}`;
+      const endpoint = `/api/camera-test/count?mode=${live ? 'live' : 'photo'}${profile.crowded ? '&crowded=1' : ''}`;
       const response = await fetch(endpoint, {
         method: 'POST', body, signal, mode: 'same-origin', redirect: 'error', credentials: 'omit',
       });
@@ -272,16 +271,7 @@ async function analyze(source, signal, mirror = false) {
         status.textContent = 'Камера работает';
         overlay.updateLive(result.boxes, frameWidth, frameHeight, mirror);
 
-        // Адаптивная подстройка разрешения под скорость CPU ради стабильной плавности.
-        if (elapsed > 260) {
-          fastStreak = 0;
-          if (++slowStreak >= 3) maxEdge = FAST_LIVE_EDGE;
-        } else if (elapsed < 120 && maxEdge < LIVE_MAX_EDGE) {
-          slowStreak = 0;
-          if (++fastStreak >= 8) maxEdge = LIVE_MAX_EDGE;
-        } else {
-          slowStreak = 0;
-        }
+        profile = nextProfile(result.boxes, elapsed);
       } else {
         still.width = frameWidth;
         still.height = frameHeight;
@@ -330,7 +320,7 @@ async function connect(signal, deviceId) {
       flip.onclick = () => start({ deviceId: next.deviceId });
     }
   }
-  await analyze(video, signal, mirror);
+  await analyze(video, signal, { mirror });
 }
 
 const errors = {
@@ -350,7 +340,7 @@ async function start({ photo, deviceId } = {}) {
   try {
     if (photo) {
       const image = await createImageBitmap(photo);
-      try { await analyze(image, signal); } finally { image.close(); }
+      try { await analyze(image, signal, { original: photo }); } finally { image.close(); }
     } else {
       toggle.textContent = 'Остановить';
       await connect(signal, deviceId);

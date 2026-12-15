@@ -36,6 +36,7 @@ class CampusOut(BaseModel):
     code: str
     name: str
     address: str
+    order_enabled: bool
 
 
 class CanteenOut(BaseModel):

@@ -3,15 +3,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal, Optional
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile, status
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import UploadFile as FormFile
 
 from app import config
-from app.auth import _extract_token, require_staff, require_user
+from app.auth import _extract_token, is_local_request, order_guest, require_staff, require_user, test_tools_allowed
 from app.cv_counter import PRIVACY_NOTE, detector, stream_manager
 from app.database import (
     authenticate_user,
@@ -25,6 +24,7 @@ from app.database import (
     update_canteen_occupancy,
 )
 from app.forecast import build_forecast
+from app.order_service import Orders, order_enabled
 from app.models import (
     CameraTestOut,
     CampusOut,
@@ -46,11 +46,17 @@ ALLOWED_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 ALLOWED_VIDEO_EXTS = {".mp4", ".avi", ".mov", ".mkv"}
 
 
+orders = Orders()
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
-    yield
-    stream_manager.stop_all()
+    try:
+        yield
+    finally:
+        stream_manager.stop_all()
+        await orders.close()
 
 
 app = FastAPI(
@@ -63,48 +69,38 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Открытый CORS для удобной интеграции с фронтендом и модулем предзаказа команды
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+app.mount("/api/preorder/{campus_id}", orders, name="preorder")
 
 
 @app.get("/", include_in_schema=False)
 @app.get("/services", include_in_schema=False)
 @app.get("/services/food", include_in_schema=False)
-def serve_index():
+def serve_index(request: Request):
     index_file = STATIC_DIR / "index.html"
     if not index_file.exists():
         raise HTTPException(status_code=404, detail="UI не найден")
-    return FileResponse(str(index_file))
+    response = FileResponse(str(index_file))
+    order_guest(request, response)
+    return response
 
 
 def _camera_test_allowed(request: Request) -> bool:
-    if not config.CAMERA_TEST_ENABLED or request.client is None:
-        return False
-    local = request.client.host in {"127.0.0.1", "::1"} and request.url.hostname in {
-        "localhost", "127.0.0.1", "::1"
-    }
-    test_client = request.client.host == "testclient" and request.url.hostname == "testserver"
-    origin = request.headers.get("origin")
-    return (local or test_client) and (origin is None or origin == f"{request.url.scheme}://{request.url.netloc}")
+    return config.CAMERA_TEST_ENABLED and is_local_request(request)
 
 
 @app.get("/api/health")
-def health(request: Request):
+def health(request: Request, response: Response):
     return {
         "status": "ok",
         "detector": detector.backend_name,
         "active_streams": sorted(stream_manager.active_ids()),
         "privacy": PRIVACY_NOTE,
         "camera_test_enabled": _camera_test_allowed(request),
+        "test_tools_enabled": test_tools_allowed(request),
+        "order_guest": order_guest(request, response),
     }
 
 
@@ -112,6 +108,7 @@ def health(request: Request):
 async def camera_test_count(
     request: Request,
     mode: Literal["photo", "live"] = Query(default="photo"),
+    crowded: bool = Query(default=False),
 ):
     """Локальный тест без записи в БД. Ожидается один JPEG в multipart-поле file."""
     if not _camera_test_allowed(request):
@@ -131,7 +128,9 @@ async def camera_test_count(
         data = await frame.read()
 
     try:
-        return await run_in_threadpool(detector.preview_camera_frame, data, live=(mode == "live"))
+        return await run_in_threadpool(
+            detector.preview_camera_frame, data, live=(mode == "live"), crowded=crowded and mode == "live",
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -144,7 +143,7 @@ def login(payload: LoginRequest):
     if not result:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Неверный логин или пароль. Проверьте тестовые учётные данные.",
+            detail="Неверный логин или пароль.",
         )
     return result
 
@@ -165,7 +164,7 @@ def logout(user: dict = Depends(require_user), authorization: str | None = Heade
 
 @app.get("/api/campuses", response_model=list[CampusOut])
 def api_campuses():
-    return list_campuses()
+    return [{**campus, "order_enabled": order_enabled(campus["id"])} for campus in list_campuses()]
 
 
 @app.get("/api/canteens", response_model=list[CanteenOut])
@@ -318,10 +317,13 @@ async def api_count_from_media(
 
 @app.post("/api/canteens/{canteen_id}/stream/start")
 def api_start_stream(
+    request: Request,
     canteen_id: int,
     payload: StreamStartRequest,
     _: dict = Depends(require_staff),
 ):
+    if payload.mode == "simulator" and not test_tools_allowed(request):
+        raise HTTPException(status_code=404, detail="Не найдено")
     try:
         label = stream_manager.start_stream(
             canteen_id,

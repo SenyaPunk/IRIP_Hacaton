@@ -13,6 +13,7 @@ from app.main import app
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     test_db = tmp_path / "test_occupancy.db"
     monkeypatch.setattr(config, "DB_PATH", test_db)
+    monkeypatch.setattr(config, "FOOD_STAFF_PASSWORD", None)
     monkeypatch.setattr(database, "DB_PATH", test_db)
     database.init_db(test_db)
     with TestClient(app) as c:
@@ -40,6 +41,16 @@ def test_health_and_seed_data(client: TestClient):
         assert c["free"] == c["capacity"] - c["occupied"]
 
 
+def test_guest_cookie_and_same_origin_only(client: TestClient):
+    response = client.get("/api/health", headers={"Origin": "https://example.org"})
+    assert "access-control-allow-origin" not in response.headers
+    assert "no-store" in response.headers["cache-control"]
+    assert response.json()["order_guest"] == client.get("/api/health").json()["order_guest"]
+    secure = TestClient(app, base_url="https://testserver").get("/services/food")
+    assert "__Host-food_guest=" in secure.headers["set-cookie"]
+    assert "Secure" in secure.headers["set-cookie"]
+
+
 def test_auth_roles_and_invalid_login(client: TestClient):
     # Неверный пароль
     bad = client.post("/api/auth/login", json={"username": "student", "password": "wrong"})
@@ -63,6 +74,33 @@ def test_auth_roles_and_invalid_login(client: TestClient):
     me = client.get("/api/auth/me", headers={"Authorization": f"Bearer {staff_token}"})
     assert me.status_code == 200
     assert me.json()["role"] == "staff"
+
+
+def test_staff_password_rotation(client, monkeypatch):
+    old_token = _login(client, "staff", "staff123")
+    student_token = _login(client, "student", "student123")
+    monkeypatch.setattr(config, "FOOD_STAFF_PASSWORD", "Новый пароль оператора")
+    database.init_db()
+    assert database.get_user_by_token(old_token) is None
+    assert database.get_user_by_token(student_token)["role"] == "student"
+    assert client.post("/api/auth/login", json={"username": "staff", "password": "staff123"}).status_code == 401
+    new_token = _login(client, "staff", "Новый пароль оператора")
+    database.init_db()
+    assert database.get_user_by_token(new_token)["role"] == "staff"
+
+    # Удаление переменной не должно открывать доступ старым паролем.
+    monkeypatch.setattr(config, "FOOD_STAFF_PASSWORD", None)
+    database.init_db()
+    assert database.authenticate_user("staff", "staff123") is None
+    assert _login(client, "staff", "Новый пароль оператора")
+
+
+def test_staff_password_on_first_start(tmp_path, monkeypatch):
+    path = tmp_path / "staff.db"
+    monkeypatch.setattr(config, "FOOD_STAFF_PASSWORD", "Пароль при создании базы")
+    database.init_db(path)
+    assert database.authenticate_user("staff", "staff123", path) is None
+    assert database.authenticate_user("staff", "Пароль при создании базы", path)["user"]["role"] == "staff"
 
 
 def test_occupancy_boundaries_and_invalid_input(client: TestClient):
@@ -170,7 +208,17 @@ def test_logout_and_persistence_after_relogin(client: TestClient):
     assert canteen["free"] == 27
 
 
-def test_simulator_stream_start_and_stop(client: TestClient):
+def test_simulator_unavailable_without_test_tools(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(config, "FOOD_TEST_TOOLS", False)
+    token = _login(client, "staff", "staff123")
+    headers = {"Authorization": f"Bearer {token}"}
+    for payload in ({}, {"mode": "simulator"}):
+        assert client.post("/api/canteens/1/stream/start", headers=headers, json=payload).status_code == 404
+    assert not client.get("/api/canteens/1").json()["stream_active"]
+
+
+def test_simulator_stream_start_and_stop(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(config, "FOOD_TEST_TOOLS", True)
     token = _login(client, "staff", "staff123")
     headers = {"Authorization": f"Bearer {token}"}
 
