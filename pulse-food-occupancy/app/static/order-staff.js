@@ -1,9 +1,20 @@
 // Экран оператора. Права на каждое действие, сроки и переходы проверяет API.
+import { liveStream } from './live.js';
+import { foodText, pickupPlace } from './food-labels.js';
+import { moscowDate, serverClock, time, timestamp } from './moscow-time.js';
+import { cameraAvailable, cameraError, listCameras, scanQr } from './qr-scan.js';
+import { beep, endShift, shiftStarted, startShift } from './staff-shift.js';
+import { allergens as allergenNames, categories as categoryNames, dishPhoto } from './order-cart.js';
+
 const sections = {
-  kitchen: 'Кухня', pickup: 'Выдача', board: 'Табло', menu: 'Стоп-лист',
+  kitchen: 'Кухня', pickup: 'Выдача', board: 'Табло', menu: 'Меню',
   admin: 'Заказы', load: 'Нагрузка', demo: 'Демо',
 };
-const roles = { kitchen: 'cook', menu: 'cook', pickup: 'cashier', admin: 'admin' };
+const roles = { kitchen: 'cook', menu: 'cook', pickup: 'cashier', admin: 'admin', board: 'cook' };
+// Поток событий для живого обновления: кухня и выдача - своего кафе, нагрузка - всего корпуса.
+const streams = { kitchen: '/kitchen/stream', pickup: '/kitchen/stream', board: '/kitchen/stream',
+  admin: '/kitchen/stream', load: '/admin/load/stream' };
+const kinds = { cook: 'Готовят по заказу', stock: 'Готовое с витрины' };
 const states = {
   awaiting_payment: 'Ждёт оплаты', paid: 'Принят', awaiting_decision: 'Ждёт решения',
   cooking: 'Готовится', ready: 'Готов', issued: 'Выдан', expired: 'Не оплачен',
@@ -13,28 +24,30 @@ const tasks = {
   refund_failed: 'Банк отклонил возврат', extra_payment: 'Повторный платёж', misissued: 'Ошибка выдачи',
 };
 const refunds = { pending: 'в обработке', succeeded: 'проведён', canceled: 'отклонён банком' };
-const timeFormat = new Intl.DateTimeFormat('ru-RU', { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit' });
-const time = iso => timeFormat.format(new Date(iso));
-const interval = o => time(o.pickup_from) + '–' + time(o.pickup_to);
+const interval = o => time(o.pickup_from) + '-' + time(o.pickup_to);
 const rub = n => Number(n).toLocaleString('ru-RU') + ' ₽';
 const enc = encodeURIComponent;
 
-export function renderStaffOrders(root, { api, campus, escapeText, testTools }) {
+export function renderStaffOrders(root, { api, campus, escapeText, testTools, token }) {
+  const pickupTitle = cafe => pickupPlace(cafe, campus.id).title;
   const esc = s => escapeText(s ?? '').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
   const btn = (label, action, value = '', cls = 'btn', disabled = false) =>
     `<button type="button" class="${cls}" data-op="${action}" data-value="${esc(value)}" ${disabled ? 'disabled' : ''}>${esc(label)}</button>`;
   const link = (label, action, value) => btn(label, action, value, 'link');
   const heading = label => `<h2 class="divider">${esc(label)}</h2>`;
-  const note = text => `<p class="hint">${esc(text)}</p>`;
+  const note = text => `<p class="hint">${esc(foodText(text))}</p>`;
   const row = (content, actions) => `<div class="os-row"><div>${content}</div><div class="os-actions">${actions}</div></div>`;
   const numberInput = '<input name="number" inputmode="numeric" pattern="[1-9][0-9]*" maxlength="9" placeholder="№ заказа" aria-label="Номер заказа" required>';
   const person = 'service-admin';
+  const apiBase = '/api/preorder/' + enc(campus.id) + '/api/v1';
   const page = document.createElement('div');
   page.className = 'os-staff';
   page.innerHTML = `
     <div class="os-controls">
       <select aria-label="Кафе" data-cafe disabled><option>Загружаем кафе…</option></select>
       <time class="os-time" aria-label="Время сервиса"></time>
+      <span class="os-live" hidden title="Экран обновляется сразу после каждого изменения">● В эфире</span>
+      ${btn(shiftStarted() ? 'Завершить смену' : 'Начать смену', 'shift')}
       ${btn('Обновить', 'refresh', '', 'link')}
     </div>
     <div class="os-tabs" role="group" aria-label="Рабочее место">
@@ -49,9 +62,10 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools }) 
   const dialog = el('dialog'), promptForm = el('dialog form');
   const scope = new AbortController();
   const { signal } = scope;
-  let section = 'kitchen', cafe, data, account, ticket, found, clockDay;
+  const clock = serverClock();
+  let section = 'kitchen', cafe, data, account, ticket, found, cafes = [];
   let version = 0, loading = false, busy = false, messageTimeout;
-  let pending;
+  let pending, stream, live = false, liveTimer, seen = null, scanner = null, preview = null;
   function notify(text, error = false) {
     clearTimeout(messageTimeout);
     message.textContent = text;
@@ -59,16 +73,26 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools }) 
     message.classList.toggle('os-error', error);
     if (!error) messageTimeout = setTimeout(() => { message.hidden = true; }, 5000);
   }
+  let temporaryTime = false;
   function updateClock(res) {
-    if (!res.server_now) return;
-    clockDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Moscow' }).format(new Date(res.server_now));
-    el('.os-time').textContent = time(res.server_now) + ' МСК' + (res.clock_speed > 1 ? ' ×' + res.clock_speed : '');
+    if (res) {
+      clock.sync(res);
+      temporaryTime = Boolean(res.temporary_until);
+    }
+    const text = time(clock.now()) + (temporaryTime ? ' (тест)' : ' МСК') + (clock.speed > 1 ? ' ×' + clock.speed : '');
+    const label = el('.os-time');
+    if (label.textContent !== text) label.textContent = text;
   }
+  document.addEventListener('order-clock', ({ detail }) => {
+    if (detail.id !== campus.id) return;
+    updateClock(detail.data);
+    if (!busy) refresh();
+  }, { signal });
 
   // Кассир видит только результат последней успешной проверки кода. Поля ввода
   // и найденный заказ не пересоздаются при обновлении очереди.
   function pickupForm() {
-    const camera = globalThis.BarcodeDetector && navigator.mediaDevices?.getUserMedia;
+    const camera = cameraAvailable();
     return `<div class="os-split">
       <section>${heading('Проверка заказа')}
         <form data-form="manual" autocomplete="off" class="os-inline">
@@ -80,16 +104,18 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools }) 
           <input name="code" maxlength="64" required spellcheck="false" placeholder="Сканируйте QR-код" aria-label="Сканер QR">
           <button class="btn">Проверить</button>
         </form>
-        ${camera ? link('Сканировать камерой', 'camera') : ''}
+        ${camera ? `<button type="button" class="btn os-camera" data-op="camera" data-value="">
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#scan"></use></svg>Сканировать камерой</button>` :
+          note('Камера доступна по адресу localhost или https. Введите номер заказа и код.')}
         <div data-result></div>
       </section>
-      <section>${heading('Заказы стойки')}<div data-list></div></section>
+      <section>${heading('Заказы на выдачу')}<div data-list></div></section>
     </div>`;
   }
   function scanResult(card) {
     return `<article class="os-card">
-      <h3>${esc(card.headline)}</h3>
-      <strong class="os-success">${esc(card.where)}</strong>
+      <h3>${esc(foodText(card.headline))}</h3>
+      <strong class="os-success">${esc(foodText(card.where))}</strong>
       ${card.misissued ? '<p class="os-error">Ранее выдан по ошибке. Проверьте пакет.</p>' : ''}
       ${note((card.early ? 'Выдача раньше срока' : 'Выдача') + ' ' + interval(card))}
       ${card.items.map(i => `<div>${esc(i.name)} × ${i.qty}${i.note ? note(i.note) : ''}</div>`).join('')}
@@ -97,9 +123,9 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools }) 
     </article>`;
   }
   function pickupQueue(queue) {
-    return queue.tasks.map(t => row(esc(t.text), btn('Убрал', 'clear', t.shelf_code))).join('') +
+    return queue.tasks.map(t => row(esc(foodText(t.text)), btn('Убрал', 'clear', t.shelf_code))).join('') +
       (queue.orders.map(o => row(
-        `<strong>№ ${o.number}</strong> · ${interval(o)}${note(o.shelf_code ? 'Ячейка ' + o.shelf_code : o.dine === 'dine_in' ? 'В зале' : 'С собой')}
+        `<strong>№ ${o.number}</strong> / ${interval(o)}${note(o.shelf_code ? 'Ячейка ' + o.shelf_code : o.dine === 'dine_in' ? 'В зале' : 'С собой')}
          ${o.misissued ? '<p class="os-error">Ошибка выдачи</p>' : ''}`,
         `<span class="${o.status === 'ready' ? 'os-success' : ''}">${states[o.status]}</span>`
       )).join('') || note('Нет заказов на выдачу.'));
@@ -121,7 +147,7 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools }) 
       actions.push(btn('Готово', 'ready', id, 'btn primary', Boolean(o.question) || (!inHall && !o.shelf_code)));
       actions.push(btn('Опаздываем', 'delay', id));
     }
-    if (o.status === 'ready' && Date.parse(now) - Date.parse(o.ready_at) < 120000) {
+    if (o.status === 'ready' && timestamp(now) - timestamp(o.ready_at) < 120000) {
       actions.push(btn('Отменить «Готово»', 'unready', id));
     }
     if (o.shelf_code) actions.push(link('Сменить ячейку', 'shelf', id));
@@ -140,35 +166,115 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools }) 
     const titles = {start_now: 'Пора начать', cooking: 'Готовится', later: 'Позже', ready: 'Готово'};
     const groups = Object.entries(titles).map(([key, title]) => {
       const orders = queue.columns[key];
-      return orders.length ? heading(title + ' · ' + orders.length) +
+      return orders.length ? heading(title + ' / ' + orders.length) +
         `<div class="os-grid">${orders.map(o => kitchenCard(o, queue.server_now)).join('')}</div>` : '';
     }).join('');
     const batch = queue.batch;
-    return queue.over_limit.map(x => `<p class="os-error">${esc(x.text)}</p>`).join('') +
-      (batch ? row(`<strong>${esc(batch.text)}</strong>`, btn('Начать партию', 'batch', batch.pickup_from, 'btn', !batch.startable)) : '') +
+    return queue.over_limit.map(x => `<p class="os-error">${esc(foodText(x.text))}</p>`).join('') +
+      (batch ? row(`<strong>${esc(foodText(batch.text))}</strong>`, btn('Начать партию', 'batch', batch.pickup_from, 'btn', !batch.startable)) : '') +
       (queue.set_aside.length ? heading('Отложить с витрины') +
-        queue.set_aside.map(o => row(esc(o.text), btn('Отложил', 'set-aside', o.order_id))).join('') : '') +
+        queue.set_aside.map(o => row(esc(foodText(o.text)), btn('Отложил', 'set-aside', o.order_id))).join('') : '') +
       (groups || heading('Очередь кухни') + note('Оплаченные заказы появятся здесь автоматически.'));
   }
-  function menu({ items }) {
-    return heading('Блюда на сегодня') + items.map(i => row(
-      `<strong>${esc(i.name)}</strong> · ${rub(i.price_rub)}
-       ${note(!i.available ? 'В стоп-листе' : i.left === null ? 'В продаже' : `Осталось ${i.left} из ${i.daily_quota}`)}`,
-      link('Квота', 'quota', i.dish_id) +
-      btn(i.available ? 'В стоп-лист' : 'В продажу', 'stock', i.dish_id) +
-      link('Закончилось', 'sold-out', i.dish_id)
-    )).join('');
+  // Меню точки: ассортимент (добавить, изменить, снять с продажи, фото) ведёт администратор кафе,
+  // стоп-лист и квоту своей кухни - повар. У Юника позиции общие для залов на этаже 1 и -1.
+  const kindLabel = i => i.item_kind === 'cook' ? `готовят ${i.work_min} мин` : 'с витрины';
+  function thumb(i) {
+    return `<span class="os-thumb" aria-hidden="true">${dishPhoto(i.dish_id, i.photo_url, i.category, apiBase)}</span>`;
   }
+  function menu({ stock, assortment: all }) {
+    const today = new Map(stock.items.map(i => [i.dish_id, i]));
+    const point = all.point;
+    const halls = point.cafes.length > 1
+      ? `Позиции общие для залов ${point.cafes.map(pickupTitle).join(' и ')}.` : '';
+    const groups = Object.entries(all.categories).map(([id, title]) => {
+      const items = all.items.filter(i => i.in_menu && i.category === id);
+      if (!items.length) return '';
+      return heading(title + ' / ' + items.length) + items.map(i => {
+        const day = today.get(i.dish_id);
+        const status = !day ? '' : !day.available ? '<span class="os-error">В стоп-листе</span>' :
+          day.left === null ? '<span class="os-success">В продаже</span>' :
+          `<span class="${day.left ? 'os-success' : 'os-error'}">Осталось ${day.left} из ${day.daily_quota}</span>`;
+        const details = [kindLabel(i), i.allergens.map(a => allergenNames[a] || a).join(', ').toLowerCase(),
+          i.halal && 'халяль'].filter(Boolean).join(' / ');
+        return `<div class="os-row os-dish">${thumb(i)}<div class="os-dish-text">
+            <div><strong>${esc(i.name)}</strong> <span class="os-price">/ ${rub(i.price_rub)}</span></div>
+            ${i.description ? note(i.description) : ''}${note(details)}${status}</div>
+          <div class="os-actions">
+            ${btn('Изменить', 'dish-edit', i.dish_id)}
+            ${day ? btn(day.available ? 'В стоп-лист' : 'В продажу', 'stock', i.dish_id) : ''}
+            ${day ? link('Квота', 'quota', i.dish_id) : ''}
+            ${day?.available ? link('Закончилось', 'sold-out', i.dish_id) : ''}
+          </div></div>`;
+      }).join('');
+    }).join('');
+    const removed = all.items.filter(i => !i.in_menu);
+    return `<div class="os-menu-head">
+        <div><h2>${esc(point.name)}</h2>${note([halls, 'Стоп-лист и квота - для кухни, выбранной выше.'].filter(Boolean).join(' '))}</div>
+        <button type="button" class="btn primary" data-op="dish-add" data-value="">
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#plus"></use></svg>Добавить позицию</button>
+      </div>
+      ${groups || note('В меню пока нет позиций. Нажмите «Добавить позицию».')}
+      ${removed.length ? heading('Сняты с продажи / ' + removed.length) + removed.map(i => row(
+        `${thumb(i)}<div><strong>${esc(i.name)}</strong> / ${rub(i.price_rub)}${note(categoryNames[i.category] || '')}</div>`,
+        btn('Вернуть в меню', 'dish-restore', i.dish_id) + link('Изменить', 'dish-edit', i.dish_id))).join('') : ''}`;
+  }
+
+  function dishForm(item, meta) {
+    const value = (field, fallback = '') => esc(item?.[field] ?? fallback);
+    const kind = item?.item_kind || 'cook';
+    const checks = Object.entries(meta.allergens).map(([id, name]) =>
+      `<label class="os-check"><input type="checkbox" name="allergens" value="${esc(id)}"
+        ${item?.allergens.includes(id) ? 'checked' : ''}>${esc(name)}</label>`).join('');
+    return `<div class="os-form-grid">
+      <label class="os-wide">Название<input name="name" required minlength="2" maxlength="80" value="${value('name')}"
+        placeholder="Например, Суп-пюре из тыквы" autocomplete="off"></label>
+      <label class="os-wide">Описание и состав<input name="description" maxlength="200" value="${value('description')}"
+        placeholder="Необязательно" autocomplete="off"></label>
+      <label>Категория<select name="category" required>${Object.entries(meta.categories).map(([id, name]) =>
+        `<option value="${esc(id)}" ${(item?.category || 'hot') === id ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select></label>
+      <label>Цена, ₽<input name="price_rub" type="number" inputmode="numeric" min="1" max="5000" required
+        value="${value('price_rub')}"></label>
+      <fieldset class="os-wide os-kind"><legend>Как готовят</legend>
+        ${Object.entries(kinds).map(([id, name]) => `<label class="os-check"><input type="radio" name="item_kind"
+          value="${id}" ${kind === id ? 'checked' : ''}>${name}</label>`).join('')}
+      </fieldset>
+      <label data-cook ${kind === 'cook' ? '' : 'hidden'}>Работа повара, мин<input name="work_min" type="number" min="1" max="${meta.max_work_min}"
+        value="${value('work_min', kind === 'cook' ? (item?.work_min || 2) : 2)}"></label>
+      <label data-cook ${kind === 'cook' ? '' : 'hidden'}>Готово через, мин<input name="lead_min" type="number" min="1" max="60"
+        value="${value('lead_min', kind === 'cook' ? (item?.lead_min || 5) : 5)}"></label>
+      <label>Порций на день<input name="daily_quota" type="number" min="0" max="10000" placeholder="Без ограничения"
+        value="${value('daily_quota')}"></label>
+      <label class="os-check os-halal"><input type="checkbox" name="halal" ${item?.halal ? 'checked' : ''}>Халяль подтверждён</label>
+      <fieldset class="os-wide"><legend>Аллергены</legend><div class="os-checks">${checks}</div></fieldset>
+      <label class="os-wide os-photo-field">Фото
+        <span class="os-photo-pick">${item ? thumb(item) : '<span class="os-thumb" aria-hidden="true"></span>'}
+        <input name="photo" type="file" accept="image/jpeg,image/png,image/webp"></span>
+        ${item?.photo_url ? '<label class="os-check"><input type="checkbox" name="remove_photo">Убрать фото</label>' : ''}
+      </label>
+      ${note(`Работа повара - не больше ${meta.max_work_min} мин: блюдо должно помещаться в два окна кухни. ` +
+        'Новая цена и время действуют для следующих заказов.')}
+    </div>`;
+  }
+
+  // Табло - отдельное окно без входа (как в исходной версии). Здесь его предпросмотр и кнопка запуска.
+  const boardUrl = id => `${location.origin}/board/${enc(campus.id)}/${enc(id)}`;
   function board(data) {
     const numbers = orders => orders.map(o =>
       `<div>${o.number}${o.label ? note(o.label) : ''}</div>`).join('') || note('Нет заказов');
     return `<section class="os-board">
-       <header><h2>Стойка ${esc(data.counter)} · ${esc(campus.code)}</h2>
-       ${document.fullscreenEnabled ? link('Во весь экран', 'fullscreen') : ''}</header>
-       <div class="os-split">
-        <section>${heading('Готовится')}<div class="os-numbers">${numbers(data.preparing)}</div></section>
-        <section>${heading('Можно забирать')}<div class="os-numbers os-success">${numbers(data.ready)}</div></section>
+       <header><div><h2>${esc(pickupTitle(data))}</h2>
+         ${note('Табло открывается в отдельном окне без входа. Перетащите окно на телевизор или второй монитор.')}</div>
+         <div class="os-actions">
+           <button type="button" class="btn primary" data-op="board-window" data-value="${esc(cafe)}">
+             <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#window"></use></svg>Открыть в отдельном окне</button>
+           ${navigator.clipboard ? link('Скопировать адрес', 'board-copy', cafe) : ''}
+         </div></header>
+       <div class="os-split os-board-preview">
+        <section>${heading('Готовится / ' + data.preparing.length)}<div class="os-numbers">${numbers(data.preparing)}</div></section>
+        <section>${heading('Готово к выдаче / ' + data.ready.length)}<div class="os-numbers os-success">${numbers(data.ready)}</div></section>
        </div>
+       ${note('Адрес табло: ' + boardUrl(cafe))}
     </section>`;
   }
 
@@ -191,13 +297,13 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools }) 
   function adminResult(o) {
     const m = o.money;
     return `<article class="os-card">
-      <header><h3>№ ${o.number} · ${states[o.status]}</h3><span>${interval(o)}</span></header>
+      <header><h3>№ ${o.number} / ${states[o.status]}</h3><span>${interval(o)}</span></header>
       ${o.shelf_code ? note('Ячейка ' + o.shelf_code) : ''}
       ${o.items.map(i => row(`${esc(i.name)} × ${i.qty}`, i.state === 'active' ? rub(i.price_rub * i.qty) : 'Снято')).join('')}
       <strong>Оплачено ${rub(m.paid_rub)} из ${rub(o.total_rub)}</strong>
       ${m.cancel_reason ? note(m.cancel_reason) : ''}
-      ${m.refunds.map(r => note(`Возврат ${rub(r.amount_rub)} · ${refunds[r.status] || r.status}`)).join('')}
-      ${m.compensations.map(c => note(`Компенсация ${rub(c.amount_rub)} · ${c.reason}`)).join('')}
+      ${m.refunds.map(r => note(`Возврат ${rub(r.amount_rub)} / ${refunds[r.status] || r.status}`)).join('')}
+      ${m.compensations.map(c => note(`Компенсация ${rub(c.amount_rub)} / ${c.reason}`)).join('')}
       <div class="os-actions">
         ${o.can_cancel ? btn('Отменить заказ', 'cancel', o.order_id, 'btn os-error') : ''}
         ${o.can_refund ? btn('Вернуть деньги', 'refund', o.order_id) : ''}
@@ -208,27 +314,30 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools }) 
   }
 
   function load({ cafes, server_now }) {
+    const now = timestamp(server_now);
     return `<div class="os-grid">${cafes.map(c => {
+      const slots = new Map(c.slots.map(s => [timestamp(s.starts_at), s]));
       const shifts = c.windows.map(w => {
-        const slot = c.slots.find(s => s.starts_at === w.starts_at);
+        const start = timestamp(w.starts_at), end = timestamp(w.ends_at);
+        const slot = slots.get(start);
         const orders = new Map((slot?.orders || []).map(o => [o.order_id, o.number]));
-        c.segments.filter(s => s.starts_at < w.ends_at && s.ends_at > w.starts_at)
+        c.segments.filter(s => timestamp(s.starts_at) < end && timestamp(s.ends_at) > start)
           .forEach(s => orders.set(s.order_id, s.number));
-        const active = w.starts_at <= server_now && w.ends_at > server_now;
+        const active = start <= now && end > now;
         return `<tr class="${active ? 'os-now' : ''}">
           <th scope="row">${time(w.starts_at)}</th>
           <td class="${w.closed ? 'os-error' : ''}">${w.lanes.map(l =>
             `<span class="${l.over ? 'os-error' : ''}" title="Повар ${l.lane}">${l.used_min}/${l.cap_min}</span>`).join(' ')}</td>
-          <td class="${slot?.closed ? 'os-error' : ''}">${slot ? slot.counter_used + '/' + slot.counter_cap : '—'}</td>
-          <td>${slot ? slot.shelf_used + '/' + c.shelf_cells : '—'}</td>
-          <td>${[...orders].map(([id, n]) => link(n, 'plan', id)).join(' ') || '—'}</td>
+          <td class="${slot?.closed ? 'os-error' : ''}">${slot ? slot.counter_used + '/' + slot.counter_cap : '-'}</td>
+          <td>${slot ? slot.shelf_used + '/' + c.shelf_cells : '-'}</td>
+          <td>${[...orders].map(([id, n]) => link(n, 'plan', id)).join(' ') || '-'}</td>
         </tr>`;
       }).join('');
-      return `<section>${heading(c.name + ' · стойка ' + c.counter)}
+      return `<section>${heading(pickupTitle(c))}
         ${row(c.accepting ? 'Принимает заказы' : 'Приём закрыт',
           link('Доля предзаказа ' + Math.round(c.preorder_share * 100) + '%', 'share', c.cafe_id))}
-        ${c.windows.flatMap(w => w.over_limit.map(text => `<p class="os-error">${time(w.starts_at)} · ${esc(text)}</p>`)).join('')}
-        ${shifts ? `<table class="os-table"><thead><tr><th>Время</th><th>Повара, мин</th><th>Стойка</th><th>Ячейки</th><th>Заказ</th></tr></thead>
+        ${c.windows.flatMap(w => w.over_limit.map(text => `<p class="os-error">${time(w.starts_at)} / ${esc(text)}</p>`)).join('')}
+        ${shifts ? `<table class="os-table"><thead><tr><th>Время</th><th>Повара, мин</th><th>Выдача</th><th>Ячейки</th><th>Заказ</th></tr></thead>
           <tbody>${shifts}</tbody></table>${note('Нажмите номер заказа, чтобы увидеть план приготовления.')}`
           : note('В ближайший час выдач нет.')}
       </section>`;
@@ -258,31 +367,50 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools }) 
     const run = data.run;
     if (!run) return `<div class="os-actions">${btn('Запустить наплыв', 'rush', '', 'btn primary')}</div>`;
     const outcome = { on_time: 'Вовремя', later: 'Позже', none: 'Нет мест' };
-    return `<p><strong>${run.done} из ${run.total} · к ${time(run.wanted_at)}</strong></p>
+    return `<p><strong>${run.done} из ${run.total} / к ${time(run.wanted_at)}</strong></p>
       ${data.text ? note(data.text) : ''}${run.note ? note(run.note) : ''}
       ${(data.attempts || []).map(a => row(
-        `${a.attempt}. ${esc(outcome[a.outcome])} ${a.offered ? '· ' + time(a.offered) : ''}`,
-        a.number ? '№ ' + a.number + ' · этаж ' + a.floor : '—')).join('')}`;
+        `${a.attempt}. ${esc(outcome[a.outcome])} ${a.offered ? '/ ' + time(a.offered) : ''}`,
+        a.number ? '№ ' + a.number + ' / этаж ' + a.floor : '-')).join('')}`;
   }
   const views = {
     kitchen: { path: '/kitchen/queue', view: kitchen },
     pickup: { path: '/pickup/queue', view: pickupQueue, form: pickupForm },
-    menu: { path: '/kitchen/menu', view: menu },
+    menu: {
+      view: menu, every: 15000,
+      load: async () => {
+        const [stock, all] = await Promise.all([api('/kitchen/menu', { account }),
+          api('/admin/menu', { account: 'admin-' + cafe })]);
+        return { stock, assortment: all, server_now: stock.server_now, clock_speed: stock.clock_speed,
+          temporary_until: stock.temporary_until };
+      },
+    },
     board: { view: board },
     admin: { path: '/admin/tasks', view: taskList, form: adminForm },
     load: { path: '/admin/load', view: load },
     demo: { path: '/demo/rush', view: rush, form: demoForm },
   };
-  let lastMarkup = '';
+  let lastMarkup = '', lastRefresh = 0;
+  // Звук на новые оплаченные заказы (кухня) и на готовые (выдача) после «Начать смену».
+  function signalNew(res) {
+    if (section !== 'kitchen' && section !== 'pickup') return;
+    const ids = section === 'kitchen'
+      ? Object.entries(res.columns).filter(([key]) => key !== 'ready').flatMap(([, list]) => list.map(o => o.order_id))
+      : res.orders.filter(o => o.status === 'ready').map(o => o.order_id);
+    if (seen && shiftStarted() && ids.some(id => !seen.has(id))) beep(section === 'kitchen' ? 'new' : 'ready');
+    seen = new Set(ids);
+  }
   async function refresh() {
     if (!cafe || loading || dialog.open || signal.aborted) return;
     loading = true;
+    lastRefresh = Date.now();
     const run = ++version;
-    const { path, view } = views[section];
+    const { path, view, load } = views[section];
     try {
-      const res = await api(path || '/board/' + enc(cafe), { account });
+      const res = await (load ? load() : api(path || '/board/' + enc(cafe), { account }));
       if (run !== version || signal.aborted) return;
       if (res.server_now) updateClock(res);
+      signalNew(res);
       data = res;
       const markup = view(res);
       if (markup !== lastMarkup) {
@@ -309,13 +437,39 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools }) 
     lastMarkup = '';
     ticket = found = data = pending = null;
     account = roles[next] ? roles[next] + '-' + cafe : person;
+    seen = null;
     notify('');
     select.hidden = next === 'load' || next === 'demo';
     for (const b of page.querySelectorAll('.os-tab')) b.setAttribute('aria-pressed', b.dataset.value === next);
     content.innerHTML = views[next].form?.() || '<div data-list></div>';
     el('[data-list]').textContent = 'Загрузка…';
     if (next === 'pickup' && matchMedia('(pointer: fine)').matches) el('[name="code"]').focus({ preventScroll: true });
+    connectLive();
     refresh();
+  }
+
+  // Живое обновление: событие кафе - и экран перечитывает данные, не дожидаясь таймера.
+  function connectLive() {
+    stream?.abort();
+    clearTimeout(liveTimer);
+    setLive(false);
+    const path = streams[section];
+    if (!path || !cafe || signal.aborted) return;
+    stream = new AbortController();
+    const who = section === 'load' ? person : (section === 'pickup' ? 'cashier-' : 'cook-') + cafe;
+    liveStream(apiBase + path, {
+      headers: { 'X-Food-Account': who, ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+      signal: stream.signal,
+      onState: setLive,
+      onEvent: () => {
+        clearTimeout(liveTimer);
+        liveTimer = setTimeout(() => { if (!busy) refresh(); }, 250);
+      },
+    });
+  }
+  function setLive(on) {
+    live = on;
+    el('.os-live').hidden = !on;
   }
 
   async function init() {
@@ -323,8 +477,9 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools }) 
     if (signal.aborted) return;
     if (!res.cafes.length) throw new Error('В этом корпусе нет доступных кафе.');
     updateClock(res);
+    cafes = res.cafes;
     select.innerHTML = res.cafes.map(c =>
-      `<option value="${esc(c.id)}">${esc(c.name)} · стойка ${esc(c.counter)}</option>`).join('');
+      `<option value="${esc(c.id)}">${esc(pickupTitle(c))}</option>`).join('');
     select.disabled = res.cafes.length < 2;
     cafe = select.value;
     openSection('kitchen');
@@ -339,15 +494,19 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools }) 
     dialog.returnValue = '';
     dialog.showModal();
     return new Promise(resolve => {
-      dialog.onclose = () => resolve(dialog.returnValue === 'ok' ? Object.fromEntries(new FormData(promptForm)) : null);
+      dialog.onclose = () => {
+        if (dialog.returnValue !== 'ok') return resolve(null);
+        const form = new FormData(promptForm);
+        resolve(Object.assign(Object.fromEntries(form), { form }));
+      };
     });
   }
 
-  function post(path, body, method = 'POST') {
+  function post(path, body, method = 'POST', as = account) {
     // Ключ сохраняется при повторе запроса, если соединение разорвалось до ответа.
-    const action = JSON.stringify([account, path, body]);
+    const action = JSON.stringify([as, path, body]);
     if (pending?.action !== action) pending = { action, key: crypto.randomUUID() };
-    return api(path, { account, body, method, idempotent: method === 'POST' ? pending.key : false })
+    return api(path, { account: as, body, method, idempotent: method === 'POST' ? pending.key : false })
       .then(result => { pending = null; return result; }, error => {
         if (error.status && error.status < 500) pending = null;
         throw error;
@@ -373,39 +532,120 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools }) 
     page.querySelectorAll('form[data-form]').forEach(f => f.reset());
   }
 
-  // Камера работает только пока открыт диалог кассира. В API уходит текст QR.
+  // Камера работает только пока открыт диалог кассира. В API уходит только текст QR.
   async function readQr() {
-    const reader = new BarcodeDetector({ formats: ['qr_code'] });
-    const closed = ask('Покажите QR-код заказа', '<video muted playsinline aria-label="Сканер"></video>', null);
+    const devices = await listCameras();
+    const closed = ask('Покажите QR-код заказа', `<div class="os-scan">
+        <video muted playsinline aria-label="Изображение с камеры"></video><span class="os-scan-frame" aria-hidden="true"></span>
+      </div>
+      ${devices.length > 1 ? `<label>Камера<select name="camera">${devices.map(d =>
+        `<option value="${esc(d.id)}">${esc(d.label)}</option>`).join('')}</select></label>` : ''}
+      <p class="hint" data-scan-status role="status">Включаем камеру…</p>`, null);
     const video = el('dialog video');
-    let active = true;
-    const stop = stream => stream?.getTracks().forEach(t => t.stop());
-    const visible = () => active && dialog.open && !signal.aborted && !root.closest('[inert]') && !document.hidden;
-    async function read() {
-      const stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'environment'}, audio: false});
-      if (!visible()) return stop(stream);
-      video.srcObject = stream;
-      await video.play();
-      while (visible()) {
-        const [hit] = await reader.detect(video);
-        if (hit?.rawValue && visible()) return hit.rawValue;
-        await new Promise(resolve => setTimeout(resolve, 180));
-      }
-    }
+    const status = el('[data-scan-status]');
+    let current = null;
+    const start = deviceId => {
+      current?.stop();
+      current = scanQr(video, { deviceId });
+      current.result.then(() => {}, () => {});
+      video.onplaying = () => { status.textContent = 'Поднесите QR-код к камере. Номер и код можно ввести вручную.'; };
+      return current.result;
+    };
+    const picker = el('dialog [name="camera"]');
+    const found = new Promise((resolve, reject) => {
+      const run = deviceId => start(deviceId).then(code => code && resolve(code), reject);
+      if (picker) picker.onchange = () => run(picker.value);
+      run(undefined);
+    });
+    const hidden = () => { if (document.hidden && dialog.open) dialog.close(); };
+    document.addEventListener('visibilitychange', hidden);
+    scanner = () => current?.stop();
     try {
-      return await Promise.race([closed.then(() => null), read()]);
-    } catch {
-      throw new Error('Не удалось прочитать QR. Введите номер заказа и код из 6 цифр.');
+      const code = await Promise.race([closed.then(() => null), found]);
+      if (code) beep('new');
+      return code;
+    } catch (error) {
+      throw new Error(cameraError(error));
     } finally {
-      active = false;
-      stop(video.srcObject);
-      video.srcObject = null;
+      current?.stop();
+      scanner = null;
+      document.removeEventListener('visibilitychange', hidden);
       if (dialog.open) dialog.close();
     }
   }
+
+  // Фото уменьшаем в браузере: на сервер уходит JPEG до 1280 пикселей, а не снимок с телефона на 8 МБ.
+  async function shrinkPhoto(file) {
+    if (!file?.size) return null;
+    if (!/^image\/(jpeg|png|webp)$/.test(file.type)) throw new Error('Подойдёт фото в формате JPEG, PNG или WebP.');
+    const bitmap = await createImageBitmap(file).catch(() => { throw new Error('Не удалось открыть фото.'); });
+    const scale = Math.min(1, 1280 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close?.();
+    return new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.86));
+  }
+
+  function dishBody(fields, form) {
+    const number = name => fields[name] === '' || fields[name] === undefined ? null : Number(fields[name]);
+    const body = {
+      name: fields.name.trim(), description: fields.description.trim() || null, category: fields.category,
+      price_rub: number('price_rub'), item_kind: fields.item_kind, allergens: form.getAll('allergens'),
+      halal: form.has('halal'),
+    };
+    if (body.item_kind === 'cook') Object.assign(body, { work_min: number('work_min'), lead_min: number('lead_min') });
+    const quota = number('daily_quota');
+    return { body, quota };
+  }
+
+  // Если сервер отклонил данные (например, такое название уже есть), форма открывается снова
+  // с введёнными значениями и причиной - ничего не нужно набирать заново.
+  async function editDish(item) {
+    const meta = data.assortment;
+    const admin = 'admin-' + cafe;
+    let draft = item, problem = '';
+    for (;;) {
+      const result = await ask(item ? 'Изменить позицию' : 'Новая позиция / ' + meta.point.name,
+        (problem ? `<p class="os-error" role="alert">${esc(problem)}</p>` : '') + dishForm(draft, meta),
+        item ? 'Сохранить' : 'Добавить в меню');
+      if (!result) return;
+      const { body, quota } = dishBody(result, result.form);
+      let saved, photo;
+      try {
+        photo = await shrinkPhoto(result.form.get('photo'));
+        if (item) {
+          const changes = {};
+          for (const [key, value] of Object.entries(body)) {
+            if (JSON.stringify(value) !== JSON.stringify(item[key] ?? null)) changes[key] = value;
+          }
+          if (quota !== item.daily_quota) Object.assign(changes, quota === null ? { clear_quota: true } : { daily_quota: quota });
+          saved = Object.keys(changes).length ? await post('/admin/menu/' + enc(item.dish_id), changes, 'PATCH', admin) : item;
+        } else {
+          saved = await post('/admin/menu', quota === null ? body : { ...body, daily_quota: quota }, 'POST', admin);
+        }
+      } catch (error) {
+        if (error.status >= 500 || (error.status === undefined && !/фото/i.test(error.message))) throw error;
+        problem = error.message;
+        draft = { ...item, ...body, daily_quota: quota, photo_url: item?.photo_url, dish_id: item?.dish_id };
+        continue;
+      }
+      try {
+        if (photo) await api('/admin/menu/' + enc(saved.dish_id) + '/photo', { account: admin, method: 'PUT', body: photo });
+        else if (item?.photo_url && result.remove_photo) {
+          await api('/admin/menu/' + enc(saved.dish_id) + '/photo', { account: admin, method: 'DELETE' });
+        }
+      } catch (error) {
+        throw new Error(`«${saved.name}» сохранено, но фото не загружено: ${error.message}`);
+      }
+      return item ? `«${saved.name}» сохранено` : `«${saved.name}» добавлено в меню ${meta.point.name}`;
+    }
+  }
+
   function shiftTime(value, speed) {
-    if (!clockDay) throw new Error('Подождите, пока загрузятся часы сервиса.');
-    const body = value === 'normal' ? { normal: true } : { set: clockDay + 'T' + value + ':00+03:00', speed };
+    if (!clock.synced) throw new Error('Подождите, пока загрузятся часы сервиса.');
+    const body = value === 'normal' ? { normal: true } : { set: moscowDate(clock.now()) + 'T' + value + ':00+03:00', speed };
     return post('/demo/clock', body);
   }
 
@@ -419,18 +659,18 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools }) 
         return;
       case 'batch': {
         const res = await post('/kitchen/batches/start', { pickup_from: value });
-        return 'Заказов в партии — ' + res.started.length;
+        return 'Заказов в партии - ' + res.started.length;
       }
       case 'set-aside': case 'start': case 'ready': case 'delay': case 'unready': {
         const res = await post(kitchenOrder + '/' + op);
-        return '№ ' + res.number + ' · ' + (op === 'set-aside' ? 'Позиции отложены' : states[res.status]);
+        return '№ ' + res.number + ' / ' + (op === 'set-aside' ? 'Позиции отложены' : states[res.status]);
       }
       case 'shortage': {
         const [id, item] = value.split('/');
         const order = Object.values(data.columns).flat().find(o => o.order_id === Number(id));
         const dish = order.items.find(i => i.item_id === Number(item));
-        const result = await ask('Не хватает блюда · № ' + order.number,
-          `<label>${esc(dish.name)} · сколько порций не хватает
+        const result = await ask('Не хватает блюда / № ' + order.number,
+          `<label>${esc(dish.name)} / сколько порций не хватает
           <input name="qty" type="number" min="1" max="${dish.qty}" required value="1"></label>
           ${note('Если в заказе не останется позиций, он отменится с возвратом денег.')}`, 'Сообщить');
         if (!result) return;
@@ -444,13 +684,45 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools }) 
         await post(kitchenOrder + '/shelf', { shelf_code: result.shelf.trim() });
         return 'Ячейка изменена';
       }
+      case 'shift': {
+        const button = el('[data-op="shift"]');
+        if (shiftStarted()) {
+          endShift();
+          button.textContent = 'Начать смену';
+          return 'Смена завершена.';
+        }
+        const result = await startShift();
+        if (signal.aborted) return;
+        button.textContent = 'Завершить смену';
+        const sound = result.sound ? 'Звук включён.' : 'Звук недоступен.';
+        const screen = result.awake ? 'Экран останется включённым.' : 'Экран может погаснуть.';
+        return 'Смена начата. ' + sound + ' ' + screen;
+      }
+      case 'board-window': {
+        const opened = window.open(boardUrl(value), 'pulse-board-' + value, 'popup=yes,width=1280,height=800');
+        if (!opened) throw new Error('Браузер заблокировал окно. Разрешите всплывающие окна для этого сайта.');
+        opened.focus();
+        return 'Табло открыто в отдельном окне';
+      }
+      case 'board-copy':
+        await navigator.clipboard.writeText(boardUrl(value));
+        return 'Адрес табло скопирован';
+      case 'dish-add':
+        return editDish(null);
+      case 'dish-edit':
+        return editDish(data.assortment.items.find(i => i.dish_id === value));
+      case 'dish-restore': {
+        const item = await post('/admin/menu/' + enc(value), { in_menu: true }, 'PATCH', 'admin-' + cafe);
+        return `«${item.name}» снова в меню`;
+      }
       case 'stock': case 'quota': case 'sold-out': {
-        const item = data.items.find(i => i.dish_id === value);
+        const item = data.stock.items.find(i => i.dish_id === value);
+        if (!item) throw new Error('Позиции нет в меню этой кухни.');
         if (op === 'sold-out') {
           if (!await ask('Закончилось блюдо «' + item.name + '»?',
             note('Блюдо исчезнет из продажи. В уже оплаченных заказах до начала готовки возможны отмены с возвратом.'), 'Подтвердить', true)) return;
           const result = await post(menuItem + '/unavailable');
-          return `Уведомлено студентов — ${result.asked.length}. Отменено заказов — ${result.cancelled.length}.`;
+          return `Уведомлено студентов - ${result.asked.length}. Отменено заказов - ${result.cancelled.length}.`;
         }
         let body = { available: !item.available };
         if (op === 'quota') {
@@ -487,9 +759,6 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools }) 
       case 'clear':
         await post('/pickup/shelves/' + enc(value) + '/clear');
         return 'Ячейка ' + value + ' свободна';
-      case 'fullscreen':
-        if (document.fullscreenElement) return document.exitFullscreen();
-        return el('[data-list]').requestFullscreen();
       case 'find':
         return find(fields?.number || value);
       case 'done':
@@ -518,7 +787,7 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools }) 
       }
       case 'share': {
         const current = data.cafes.find(c => c.cafe_id === value);
-        const result = await ask(current.name, `<label>Доля предзаказа, %<input type="number" name="share" min="1" max="100"
+        const result = await ask(pickupTitle(current), `<label>Доля предзаказа, %<input type="number" name="share" min="1" max="100"
           value="${Math.round(current.preorder_share * 100)}" required></label>${note('Изменятся только будущие интервалы.')}`, 'Сохранить');
         if (!result) return;
         await post('/admin/cafes/' + enc(value), { preorder_share: Number(result.share) / 100 }, 'PATCH');
@@ -528,7 +797,7 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools }) 
         const res = await api('/admin/orders/' + enc(value) + '/plan', { account });
         if (signal.aborted) return;
         await ask('Заказ № ' + res.number, `<strong>Выдача ${interval(res)}</strong>` +
-          res.segments.map(s => row(esc(s.dish) + ' · повар ' + s.lane, time(s.starts_at) + '–' + time(s.ends_at))).join(''), null);
+          res.segments.map(s => row(esc(s.dish) + ' / повар ' + s.lane, time(s.starts_at) + '-' + time(s.ends_at))).join(''), null);
         return;
       }
       case 'clock':
@@ -574,6 +843,22 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools }) 
     openSection(section);
   };
   promptForm.onchange = event => {
+    if (event.target.name === 'item_kind') {
+      for (const label of promptForm.querySelectorAll('[data-cook]')) {
+        label.hidden = event.target.value !== 'cook';
+        label.querySelector('input').required = event.target.value === 'cook';
+      }
+      return;
+    }
+    if (event.target.name === 'photo') {
+      // Предпросмотр выбранного фото до отправки; в карточке оно будет обрезано так же.
+      const file = event.target.files[0];
+      const slot = promptForm.querySelector('.os-photo-pick .os-thumb');
+      if (preview) URL.revokeObjectURL(preview);
+      preview = file && /^image\//.test(file.type) ? URL.createObjectURL(file) : null;
+      if (slot && preview) slot.innerHTML = `<span class="fm-photo fm-photo-own"><img src="${preview}" alt=""></span>`;
+      return;
+    }
     if (event.target.name !== 'item') return;
     const qty = promptForm.elements.qty;
     const item = found.items.find(i => i.item_id === Number(event.target.value));
@@ -597,11 +882,19 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools }) 
     if (document.hidden && dialog.open && el('dialog video')) dialog.close();
   }, { signal });
   run('refresh');
+  // Без потока событий экран обновляется каждые 4 секунды, с потоком - раз в 20 секунд для сверки.
   const timer = setInterval(() => {
-    if (!busy && !document.hidden && !root.closest('[inert]')) refresh();
-  }, 4000);
+    if (!document.hidden) updateClock();
+    const every = views[section]?.every || (live ? 20000 : 4000);
+    if (busy || document.hidden || root.closest('[inert]') || Date.now() - lastRefresh < every - 500) return;
+    refresh();
+  }, 1000);
   return () => {
     scope.abort();
+    endShift();
+    stream?.abort();
+    scanner?.();
+    clearTimeout(liveTimer);
     clearInterval(timer);
     clearTimeout(messageTimeout);
     if (dialog.open) dialog.close();

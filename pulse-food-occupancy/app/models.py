@@ -1,10 +1,14 @@
-from datetime import datetime
 from typing import Literal, Optional
 from pydantic import BaseModel, Field, field_validator
 from app.config import MIN_CAPACITY, MAX_CAPACITY
 
 LoadStatus = Literal["free", "moderate", "busy"]
 UserRole = Literal["student", "staff"]
+
+
+class OperatorClockRequest(BaseModel):
+    # Обязательное поле. Только явный null возвращает текущее время.
+    time: str | None = Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
 
 
 class LoginRequest(BaseModel):
@@ -158,7 +162,3 @@ def compute_status(occupied: int, capacity: int) -> tuple[LoadStatus, str, float
     if pct >= 50.0:
         return "moderate", "Умеренно", pct
     return "free", "Свободно", pct
-
-
-def utc_now_iso() -> str:
-    return datetime.now().isoformat(timespec="seconds")

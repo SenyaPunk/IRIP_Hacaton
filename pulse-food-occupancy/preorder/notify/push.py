@@ -70,7 +70,7 @@ def push_body(payload: dict, ttl: int) -> dict:
     body = {
         "title": payload.get("title") or "Питание",
         "body": payload.get("body") or payload["text"],
-        "url": payload.get("url") or f"/food/orders/{payload['order_id']}",
+        "url": payload.get("url") or "/services/food#order",
         "tag": payload.get("tag") or f"order-{payload['order_id']}",
         "close_tags": payload.get("close_tags", []),
     }

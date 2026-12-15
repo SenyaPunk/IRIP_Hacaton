@@ -44,6 +44,7 @@ class Cafe:
     max_cook_items: int
     max_bags: int
     items_per_bag: int
+    point: str = ""                 # точка питания: у двух залов Юника она общая
 
 
 @dataclass(frozen=True)
@@ -72,17 +73,17 @@ def load_cafes(db: Session, now: datetime) -> list[Cafe]:
     rows = db.execute(
         text("""
             SELECT c.id, c.floor, c.counter_label, c.accepting, c.paused_until, c.max_cook_items, c.max_bags,
-                   c.items_per_bag, h.opens_at, h.closes_at
+                   c.items_per_bag, coalesce(c.point_id, c.id) AS point_id, h.opens_at, h.closes_at
               FROM cafes c
               LEFT JOIN cafe_hours h ON h.cafe_id = c.id AND h.weekday = :weekday
-             ORDER BY c.floor DESC
+             ORDER BY c.floor DESC, c.id
         """),
         {"weekday": local.isoweekday()},
     ).all()
     return [Cafe(r.id, r.floor, r.counter_label,
                  r.opens_at is not None and r.opens_at <= local.time() < r.closes_at and r.accepting
                  and (r.paused_until is None or r.paused_until <= now),
-                 r.max_cook_items, r.max_bags, r.items_per_bag) for r in rows]
+                 r.max_cook_items, r.max_bags, r.items_per_bag, r.point_id) for r in rows]
 
 
 def load_offers(db: Session, now: datetime) -> dict[tuple[str, str], Offer]:
@@ -147,28 +148,46 @@ def size_error(cafe: Cafe, items: list[CartItem], offers: dict) -> AppError | No
     cooked = sum(i.qty for i in items
                  if (o := offers.get((cafe.id, i.dish_id))) is None or o.item_kind == "cook")
     if cooked > cafe.max_cook_items:
-        return AppError("cart_too_big", f"В одном заказе — не больше {cafe.max_cook_items} блюд, которые готовят по заказу",
+        return AppError("cart_too_big", f"В одном заказе - не больше {cafe.max_cook_items} блюд, которые готовят по заказу",
                         extra={"cook_items": cooked, "max_cook_items": cafe.max_cook_items,
                               "remove": cooked - cafe.max_cook_items})
     bags = sum(i.qty for i in items)
     bags = -(-bags // cafe.items_per_bag)
     if bags > cafe.max_bags:
         portions = cafe.max_bags * cafe.items_per_bag
-        return AppError("cart_too_big", f"В одном заказе — не больше {cafe.max_bags} пакетов",
+        return AppError("cart_too_big", f"В одном заказе - не больше {cafe.max_bags} пакетов",
                         extra={"bags": bags, "max_bags": cafe.max_bags,
                               "remove": sum(i.qty for i in items) - portions})
     return None
 
 
+def point_cafes(db: Session, cafes: list[Cafe], point: str | None) -> list[Cafe]:
+    """Кафе выбранной точки питания: корзина Панда-кафе не уходит в Юник, даже если блюдо называется так же."""
+    if point is None:
+        return cafes
+    chosen = [c for c in cafes if c.point == point]
+    if not chosen:
+        raise AppError("not_found", "Такой точки питания нет")
+    return chosen
+
+
+def point_name(db: Session, point: str | None) -> str:
+    name = db.execute(text("SELECT name FROM points WHERE id = :id"), {"id": point}).scalar() if point else None
+    return name or "Кафе"
+
+
 def filter_cafes(db: Session, items: list[CartItem], student: Student, now: datetime,
-                 exclude: frozenset[str] = frozenset()) -> tuple[list[Cafe], list[dict]]:
+                 exclude: frozenset[str] = frozenset(), point: str | None = None) -> tuple[list[Cafe], list[dict]]:
     """Шаг 1 раздела 4: кафе, которые берут корзину целиком, или мешающие позиции с причиной.
 
     Корзина на два заказа не делится: если ни одно кафе не берёт всё, вариантов нет, а blocking_items
-    называют позиции, которые мешают в самом подходящем кафе.
+    называют позиции, которые мешают в самом подходящем кафе. С point выбор идёт только среди кафе этой точки.
     """
-    cafes = load_cafes(db, now)
+    cafes = point_cafes(db, load_cafes(db, now), point)
     allowed = [c for c in cafes if not student.floor1_only or c.floor == FLOOR_1]   # «Только 1-й этаж»
+    if not allowed:
+        raise AppError("cafe_closed", f"{point_name(db, point)} - только на этаже -1, "
+                                      "а у вас включено «Только 1-й этаж»")
     open_cafes = [c for c in allowed if c.open]
     if not open_cafes:
         raise AppError("cafe_closed", "Кафе на этаже 1 сейчас не принимает заказы" if student.floor1_only
@@ -199,7 +218,7 @@ def last_order_cafe(db: Session, now: datetime) -> str | None:
 
 def last_pickup_error(last: datetime) -> AppError:
     """«Последняя выдача сегодня — 17:40–17:45»: на более позднее время и на завтра заказ не принимается."""
-    return AppError("after_last_pickup", f"Последняя выдача сегодня — {last:%H:%M}–{last + timedelta(minutes=SLOT):%H:%M}",
+    return AppError("after_last_pickup", f"Последняя выдача сегодня - {last:%H:%M}-{last + timedelta(minutes=SLOT):%H:%M}",
                     extra={"last_pickup": last.isoformat()})
 
 
@@ -215,7 +234,8 @@ def check_wanted(db: Session, cafes: list[Cafe], wanted: datetime, now: datetime
 def choose_option(db: Session, items: list[CartItem], student: Student, mode: str, wanted: datetime | None,
                   now: datetime, allow_earlier: bool = False, dine_in: bool = False,
                   exclude: frozenset[str] = frozenset(),
-                  available: set[datetime] | None = None) -> tuple[list[tuple[Cafe, SlotOption]], list[dict]]:
+                  available: set[datetime] | None = None,
+                  point: str | None = None) -> tuple[list[tuple[Cafe, SlotOption]], list[dict]]:
     """Шаг 3 раздела 4: основной вариант и запасной (другое кафе), а если вариантов нет — мешающие позиции.
 
     «Как можно скорее» — самый ранний интервал, при равенстве меньшая L, затем кафе по очереди; у заказа
@@ -223,7 +243,7 @@ def choose_option(db: Session, items: list[CartItem], student: Student, mode: st
     «Ко времени» — выбранный интервал в обоих кафе, из подходящих меньшая L; если мест нет — ближайший
     подходящий интервал, а с «Можно раньше» — ближайший к выбранному.
     """
-    cafes, blocking = filter_cafes(db, items, student, now, exclude)
+    cafes, blocking = filter_cafes(db, items, student, now, exclude, point)
     if mode == "scheduled" and wanted is not None:
         check_wanted(db, cafes, wanted, now)
     found = []

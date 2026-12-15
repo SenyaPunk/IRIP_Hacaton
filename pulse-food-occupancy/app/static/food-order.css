@@ -4,7 +4,7 @@
 .fm-title { display: flex; align-items: center; gap: 14px; margin: 24px 0 16px }
 .fm-title .divider { flex: 1; margin: 0 }
 .fm-history { font-size: 13px; font-weight: 500; line-height: 24px }
-.fm-menu .fm-history, .fm-return, .fm-dock { display: none }
+.fm-menu .fm-history, .fm-return, .fm-dock, .fm-hours { display: none }
 .fm-tools, .fm-qty, .fm-between, .fm-dish, .fm-check, .fm-pick, .fm-pauses { display: flex; align-items: center }
 .fm-tools { gap: 10px; margin-bottom: 6px }
 .fm .segmented, .fm .segmented button { flex: 1; min-width: 0 }
@@ -24,7 +24,22 @@
 .fm-dish + .fm-dish, .fm-between + .fm-between { border-top: 1px solid var(--line) }
 .fm-photo { flex: none; width: 82px; aspect-ratio: 1; overflow: hidden; border-radius: 9px; background: var(--raised) }
 .fm-photo::before { content: ""; display: block; width: 104%; height: 104%; margin: -2%; background: url('./assets/dishes.png') var(--dx) var(--dy) / 500% 200% }
+.fm-photo-own::before, .fm-photo-none::before { content: none }
+.fm-photo-own img { display: block; width: 100%; height: 100%; object-fit: cover }
+.fm-photo-none { display: grid; place-items: center; color: #4096ff99; background: linear-gradient(145deg, #262626, #1b1b1b) }
+.fm-photo-none .icon { width: 38%; height: 38% }
 .fm-description { flex: 1; min-width: 0; overflow-wrap: anywhere }
+.fm-description .fm-about { color: var(--gray); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden }
+/* Точки питания корпуса: у каждой своё меню, корзина и места выдачи */
+.fm-points { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-bottom: 14px }
+.fm-points button { display: grid; gap: 2px; align-content: start; padding: 10px 12px; text-align: left; border: 1px solid var(--line); border-radius: 8px; min-width: 0 }
+.fm-points strong { font-size: 14px; font-weight: 600; line-height: 20px }
+.fm-points small { font-size: 12px; line-height: 17px; margin: 0 }
+.fm-points [aria-pressed=true] { border-color: var(--primary); background: #1668dc14 }
+.fm-points [aria-pressed=true] strong { color: var(--link) }
+.fm-groups { flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; border-radius: 7px }
+.fm-groups::-webkit-scrollbar { display: none }
+.fm-groups .segmented { min-width: max-content }
 .fm h3 { font-size: 15px; line-height: 21px }
 .fm-description p, .fm small, .fm-empty p, .fm-pauses, .fm-checkout p, .fm-schedule { font-size: 13px; line-height: 19px; color: var(--muted) }
 .fm-description p, .fm small { display: block; margin-top: 2px }
@@ -37,6 +52,7 @@
 .fm-add { background: #4096ff1a }
 .fm-add button { width: 40px }
 @media (hover: hover) {
+  .fm-points button[aria-pressed=false]:hover { border-color: var(--border); background: var(--raised) }
   .fm-qty button:not(:disabled):hover { background: #4096ff24 }
   .fm-pick:hover { background: var(--raised) }
 }
@@ -45,6 +61,7 @@
 .fm-empty { padding: 16px 0 30px; text-align: center; border-bottom: 1px solid var(--line) }
 .fm-empty strong { font-size: 15px }
 .fm-empty p { margin-top: 4px }
+.fm-empty:only-child { padding-bottom: 16px; border-bottom: 0 }
 .fm-nearest h3 { margin: 18px 0 2px }
 .fm-between { justify-content: space-between; gap: 10px; padding: 12px 0; overflow-wrap: anywhere }
 .fm-between:last-child { padding-bottom: 0 }
@@ -52,7 +69,38 @@
 .fm-nearest time { color: var(--green) }
 .fm-line:first-child { padding-top: 0 }
 .fm-lines { margin-bottom: 18px }
-.fm-cart .segmented + .segmented { margin-top: 8px }
+.order-select, .order-options button {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 12px;
+  text-align: left; font-size: 14px; line-height: 20px; font-variant-numeric: tabular-nums;
+  border-radius: 6px; color: var(--text); overflow-wrap: anywhere;
+}
+.order-select { border: 1px solid var(--border); background: var(--surface); justify-content: space-between }
+.order-select::after {
+  content: ''; width: 7px; height: 7px; flex-shrink: 0; margin: -3px 4px 0;
+  border: solid var(--gray); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+}
+.order-select.placeholder { color: var(--muted) }
+.order-select[aria-expanded=true] { border-color: var(--blue) }
+.order-select[aria-expanded=true]::after { margin-top: 3px; transform: rotate(225deg) }
+.order-options {
+  position: fixed; inset: auto; margin: 0; padding: 4px; background: var(--raised);
+  color: var(--text); border: 1px solid var(--border); border-radius: 10px; text-align: left;
+  overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; box-shadow: 0 6px 16px #0005;
+}
+.order-options button { min-height: 38px; outline-offset: -2px }
+.order-options button span { margin-left: auto; font-size: 12px; color: var(--muted); text-align: right }
+.order-options button[aria-selected=true] { background: #15325b; color: var(--link); font-weight: 500 }
+.order-options button[aria-selected=true]::after {
+  content: ''; flex-shrink: 0; width: 6px; height: 11px; margin: -3px 3px 0 auto;
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+}
+@media (hover: hover) {
+  .order-select:hover { border-color: var(--blue) }
+  .order-options button:enabled[aria-selected=false]:hover { background: var(--line) }
+}
+@media (pointer: coarse) {
+  .order-select, .order-options button { min-height: 44px }
+}
 .fm-schedule { margin-top: 12px }
 .fm-schedule select { color: var(--text); font-size: 14px }
 .fm-schedule .fm-check, .fm-pauses { margin-top: 8px }
@@ -72,6 +120,7 @@
 @media (max-width: 991px) {
   .fm-grid { display: block }
   .fm-menu .fm-history { display: block }
+  .fm-hours:not(:empty) { display: block; margin-bottom: 12px }
   .fm-cart { position: static }
   .fm:not(.fm-in-cart) .fm-cart, .fm-in-cart .fm-menu { display: none }
   .fm-return { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 12px }
@@ -87,9 +136,11 @@
   .fm-description strong { margin-top: 4px }
   .fm h3, .fm-description strong { font-size: 14px }
   .fm-tools { gap: 7px; margin-bottom: 4px }
-  .fm-tools .segmented button { font-size: 13px; padding-inline: 0 }
-  .fm-tools .segmented button:first-child { flex: .6 }
-  .fm-tools .segmented button:nth-child(3) { flex: 1.18 }
+  .fm-tools .segmented button { font-size: 13px; padding-inline: 10px }
+  .fm-points { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px }
+  .fm-points button { padding: 8px }
+  .fm-points strong { font-size: 13px; line-height: 18px }
+  .fm-points small { font-size: 11px; line-height: 15px }
   .fm-box { padding: 12px }
   .fm-qty button { width: 34px; height: 36px }
 }

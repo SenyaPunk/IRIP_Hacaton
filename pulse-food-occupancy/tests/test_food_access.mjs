@@ -27,6 +27,23 @@ test('Билет и QR доступны только в том же корпус
   assert.throws(() => ticketStore(campus), /профиль/);
 });
 
+test('Для выдачи сохраняется только исходный код нужного заказа и версии', () => {
+  const store = ticketStore({ id: 'v78' }, 'test-student');
+  const order = { order_id: 23, number: 7, ticket_version: 1, order_date: '2026-12-15',
+    pickup_from: '2026-12-15T12:05:00+03:00', pickup_to: '2026-12-15T12:10:00+03:00' };
+  const code = { order_id: 23, number: 7, ticket_version: 1, short_code: '010203', pickup_token: 'PF1' + 'B'.repeat(26) };
+  for (const invalid of [{ order_id: 12 }, { number: 9 }, { ticket_version: 2 }, { short_code: '123' }, { pickup_token: '' }]) {
+    assert.equal(store.save(order, { ...code, ...invalid }), false);
+    assert.equal(store.get(order.order_id), undefined);
+  }
+  store.save(order, code);
+  store.save({ ...order, status: 'ready' }, store.get(order.order_id));
+  assert.equal(store.get(order.order_id).short_code, code.short_code);
+  assert.equal(store.get(order.order_id).pickup_token, code.pickup_token);
+  store.remove(order.order_id);
+  assert.equal(store.get(order.order_id), undefined);
+});
+
 test('Прямая ссылка и переход с В-78 в другой корпус возвращают к загрузке', () => {
   for (const campus of [{id: 's20', order_enabled: false}, {id: 'mp1'}, null, {order_enabled: 'false'}]) {
     assert.deepEqual(foodAccess(campus, '#order'), {enabled: false, ordering: false, redirect: true});

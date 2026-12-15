@@ -101,7 +101,7 @@ def replan_late(db: Session, order, actor: str, now: datetime) -> dict:
     log_action(db, order, f"replanned:{hhmm(old)}→{hhmm(held.pickup_from)}", actor, now)
     if moved:
         new_to = held.pickup_from + timedelta(minutes=SLOT)
-        add_push(db, order, f"Кухня не успевает к {hhmm(old)}. Новое время — {hhmm(held.pickup_from)}–{hhmm(new_to)}. "
+        add_push(db, order, f"Кухня не успевает к {hhmm(old)}. Новое время - {hhmm(held.pickup_from)}-{hhmm(new_to)}. "
                             "Можно отменить заказ с возвратом", now)
     notify_screens(db, order, order.status)
     return {"order_id": order.id, "status": order.status, "moved": moved,
@@ -113,7 +113,7 @@ def mark_misissued(db: Session, order, admin_id: int, now: datetime) -> dict:
     """«Пакет выдан по ошибке»: пакет этого заказа отдали другому. Заказ снова готовится и идёт на кухне первым,
     кассир видит пометку при скане, а если кухня не успевает — заказ отменяется с полным возвратом."""
     if order.status != "ready":
-        raise AppError("invalid_transition", "Пометка — для готового заказа, чей пакет отдали другому. "
+        raise AppError("invalid_transition", "Пометка - для готового заказа, чей пакет отдали другому. "
                                              "Если заказ выдан по его коду, оформите возврат по жалобе")
     back = db.execute(
         text("""

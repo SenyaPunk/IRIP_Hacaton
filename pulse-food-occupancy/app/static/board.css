@@ -1,0 +1,38 @@
+/* Табло выдачи: открывается отдельным окном или на телевизоре, читается с 5-8 метров. */
+body.board { min-height: 100dvh; display: grid; grid-template-rows: auto auto 1fr auto; background: var(--surface); overflow: hidden }
+.bd-head, .bd-brand, .bd-tools { display: flex; align-items: center }
+.bd-head { justify-content: space-between; gap: 24px; padding: clamp(14px, 2vw, 28px) clamp(16px, 3vw, 48px); border-bottom: 1px solid var(--line) }
+.bd-brand { gap: clamp(12px, 1.4vw, 20px); min-width: 0 }
+.bd-brand img { width: clamp(36px, 3.4vw, 56px); height: auto }
+.bd-brand h1 { font-size: clamp(20px, 2.4vw, 40px); line-height: 1.2; overflow-wrap: anywhere }
+.bd-brand p { color: var(--muted); font-size: clamp(14px, 1.3vw, 22px); line-height: 1.35; margin-top: 2px }
+.bd-tools { gap: 10px }
+.bd-tools time { font-size: clamp(20px, 2.4vw, 40px); font-weight: 600; font-variant-numeric: tabular-nums; margin-right: clamp(4px, 1vw, 16px) }
+.bd-tools .btn { min-height: 38px }
+.bd-tools .btn[aria-pressed=true] { border-color: var(--green); color: var(--green) }
+.bd-offline { margin: 0; padding: 8px clamp(16px, 3vw, 48px); background: #421c1d; color: #ffaaa6; font-size: clamp(13px, 1.1vw, 18px) }
+.bd-columns { display: grid; grid-template-columns: 1fr 1fr; min-height: 0 }
+.bd-col { display: flex; flex-direction: column; min-height: 0; padding: clamp(16px, 2.4vw, 40px) clamp(16px, 3vw, 48px) }
+.bd-col + .bd-col { border-left: 1px solid var(--line) }
+.bd-col h2 { display: flex; align-items: center; gap: 14px; font-size: clamp(22px, 2.6vw, 46px); line-height: 1.2; font-weight: 600; margin-bottom: clamp(16px, 2vw, 32px) }
+.bd-col h2 output { font-size: .6em; line-height: 1.6; padding: 0 .6em; border-radius: 999px; background: #ffffff12; color: var(--muted); font-weight: 500 }
+.bd-ready h2 { color: var(--green) }
+.bd-ready h2 output { background: #63d18b1f; color: var(--green) }
+.bd-numbers { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(clamp(120px, 11vw, 220px), 1fr)); gap: clamp(10px, 1.2vw, 20px); align-content: start; overflow: hidden }
+.bd-numbers li { display: grid; place-items: center; align-content: center; min-height: clamp(84px, 9vw, 160px); border-radius: clamp(10px, 1vw, 16px); border: 1px solid var(--line); background: var(--raised); font-size: clamp(36px, 4.6vw, 88px); line-height: 1; font-weight: 600; font-variant-numeric: tabular-nums }
+.bd-numbers li small { display: block; margin-top: .45em; font-size: clamp(13px, 1.05vw, 20px); font-weight: 500; color: var(--muted) }
+.bd-ready .bd-numbers li { color: #fff; background: #1b3f2a; border-color: #2f6b46 }
+.bd-ready .bd-numbers li.bd-new { animation: bd-arrive 1.6s ease-out 3 }
+.bd-numbers li.bd-empty, .bd-ready .bd-numbers li.bd-empty { grid-column: 1 / -1; display: block; min-height: 0; padding: 0; border: 0; background: none;
+  color: var(--muted); font-size: clamp(16px, 1.4vw, 24px); line-height: 1.4; font-weight: 400 }
+.bd-foot { padding: clamp(12px, 1.6vw, 24px) clamp(16px, 3vw, 48px); border-top: 1px solid var(--line); color: var(--muted); font-size: clamp(15px, 1.4vw, 24px); text-align: center }
+@keyframes bd-arrive { 0% { background: var(--green); border-color: var(--green); color: #0b2415 } 100% { background: #1b3f2a; border-color: #2f6b46; color: #fff } }
+@media (prefers-reduced-motion: reduce) { .bd-ready .bd-numbers li.bd-new { animation: none; outline: 3px solid var(--green) } }
+@media (max-width: 720px) {
+  body.board { overflow: auto }
+  .bd-head { flex-wrap: wrap }
+  .bd-columns { grid-template-columns: 1fr }
+  .bd-col + .bd-col { border-left: 0; border-top: 1px solid var(--line) }
+  .bd-tools .btn span { display: none }
+}
+@media (hover: hover) { .bd-tools .btn:hover { border-color: var(--blue) } }

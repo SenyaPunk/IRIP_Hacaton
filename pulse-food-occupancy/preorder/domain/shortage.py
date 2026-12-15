@@ -34,7 +34,7 @@ def report_shortage(db: Session, order_id: int, cafe_id: str, item_id: int, miss
     if item is None:
         raise AppError("not_found", "Такой позиции в заказе нет")
     if not 1 <= missing_qty <= item.qty:
-        raise AppError("validation_error", f"Не хватает — от 1 до {item.qty} порций")
+        raise AppError("validation_error", f"Не хватает - от 1 до {item.qty} порций")
     missing_id = split_missing(db, item, missing_qty)
     log_action(db, order, f"item_unavailable:{item.dish_id}:{missing_qty}", actor, now)
     # квота дня порции не возвращает: их нет, и другому студенту их тоже не продать (стоп-лист — решение повара)

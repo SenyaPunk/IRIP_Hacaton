@@ -190,7 +190,7 @@ def run_rest(engine: Engine, code_secret: str, provider: PaymentProvider, run: R
         finish(engine, run, "done")
     except Exception:
         log.exception("Наплыв прерван ошибкой")
-        finish(engine, run, "interrupted", "Ошибка во время наплыва — подробности в журнале API")
+        finish(engine, run, "interrupted", "Ошибка во время наплыва - подробности в журнале API")
 
 
 def start_in_background(engine: Engine, code_secret: str, provider: PaymentProvider, run: RushRun) -> None:
@@ -245,11 +245,11 @@ def card_text(s: dict, wanted: datetime) -> str:
     """«Из 20 попыток: 8 — к 12:10, 7 — позже, но не дальше 12:20, 5 — без заказа. …»"""
     wanted = wanted.astimezone(MSK)
     f1 = s["floor1_only"]
-    floor1_tail = "все на этаже 1" if f1["wrong_floor"] == 0 else f"на этаже −1: {f1['wrong_floor']}"
-    floors = ", ".join(f"этаж {floor_label(int(floor))} — {n} {orders_word(n)}" for floor, n in s["floors"].items())
-    return (f"Из {s['attempts']} попыток: {s['on_time']} — к {wanted:%H:%M}, {s['later']} — позже, "
-            f"но не дальше {wanted + ACCEPT:%H:%M}, {s['none']} — без заказа. "
-            f"«Только 1-й этаж»: {f1['on_time']} — вовремя, {f1['later']} — позже, {f1['none']} — без заказа, "
+    floor1_tail = "все на этаже 1" if f1["wrong_floor"] == 0 else f"на этаже -1: {f1['wrong_floor']}"
+    floors = ", ".join(f"этаж {floor_label(int(floor))} - {n} {orders_word(n)}" for floor, n in s["floors"].items())
+    return (f"Из {s['attempts']} попыток: {s['on_time']} - к {wanted:%H:%M}, {s['later']} - позже, "
+            f"но не дальше {wanted + ACCEPT:%H:%M}, {s['none']} - без заказа. "
+            f"«Только 1-й этаж»: {f1['on_time']} - вовремя, {f1['later']} - позже, {f1['none']} - без заказа, "
             f"{floor1_tail}. {floors[:1].upper() + floors[1:] if floors else 'Заказов нет'}")
 
 

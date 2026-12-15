@@ -10,7 +10,7 @@ if not exist ".venv\Scripts\python.exe" (
         py -3.12 -m venv .venv || exit /b 1
     )
 )
-.\.venv\Scripts\python.exe -c "import fastapi, uvicorn, multipart, numpy, PIL, onnxruntime, pgserver, psycopg, sqlalchemy, alembic, pydantic_settings, jwt, cryptography, tzdata" 2>nul
+.\.venv\Scripts\python.exe -c "import fastapi, uvicorn, multipart, numpy, PIL, onnxruntime, pgserver, psycopg, sqlalchemy, alembic, pydantic_settings, jwt, cryptography, tzdata, pywebpush, py_vapid" 2>nul
 if errorlevel 1 (
     echo Устанавливаю зависимости для сервера, предзаказа и проверки камеры...
     .\.venv\Scripts\python.exe -m pip install -r requirements.txt || exit /b 1
@@ -18,7 +18,7 @@ if errorlevel 1 (
 
 echo.
 echo ========================================================
-echo   Пульс · Питание (Команда «Династия»)
+echo   Пульс / Питание (Команда «Династия»)
 echo   Приложение: http://127.0.0.1:8000
 echo   API Docs:   http://127.0.0.1:8000/docs
 echo   Остановить: Ctrl + C

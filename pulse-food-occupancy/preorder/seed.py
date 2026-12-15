@@ -10,22 +10,33 @@ from preorder import clock
 from preorder.config import get_settings
 from preorder.db import make_engine
 
-# Идентификаторы точек в модуле загруженности. Этаж стойки выдачи
-# может отличаться от этажа самой столовой.
-CAMPUS_CANTEENS = {
-    "v78": {"floor-1": 2, "floor-minus-1": 1},
-    "s20": {"floor-1": 4, "floor-minus-1": 3},
-    "mp1": {"floor-1": 5},
+# Точки питания корпуса: id, название, подпись. У точки может быть несколько этажей.
+POINTS = {
+    "v78": [
+        ("unik", "Юник", "Этажи 1 и -1"),
+        ("panda", "Панда-кафе", "Этаж 1"),
+        ("canteen", "Столовая", "Этаж -1"),
+    ],
+    "s20": [("s20", "Кафе С-20", "Этажи 1 и -1")],
+    "mp1": [("mp1", "Буфет МП-1", "Этаж 1")],
 }
-CANTEEN_NAMES = {
-    1: "Столовая №1",
-    2: "Буфет у главного входа",
-    3: "Столовая корпуса С-20",
-    4: "Кофейня у ауд. 204",
-    5: "Буфет МП-1",
+# Кафе: id, точка, название, этаж, префикс ячеек, код зала, поваров на смене,
+# название точки в модуле загруженности. Этаж выдачи может отличаться от этажа зала.
+CAFES = {
+    "v78": [
+        ("floor-1", "unik", "Юник (1 этаж)", 1, "А", "cafe-1", 2, "Юник (1 этаж)"),
+        ("floor-minus-1", "unik", "Юник (-1 этаж)", -1, "Б", "cafe-minus-1", 3, "Юник (-1 этаж)"),
+        ("panda", "panda", "Панда-кафе", 1, "В", "panda", 2, "Панда-кафе"),
+        ("canteen", "canteen", "Столовая", -1, "Г", "canteen", 4, "Столовая"),
+    ],
+    "s20": [
+        ("floor-1", "s20", "Кофейня у ауд. 204", 1, "А", "cafe-1", 2, "Кофейня у ауд. 204 (новая)"),
+        ("floor-minus-1", "s20", "Столовая корпуса С-20", -1, "Б", "cafe-minus-1", 3, "Столовая корпуса С-20"),
+    ],
+    "mp1": [("floor-1", "mp1", "Буфет МП-1", 1, "А", "cafe-1", 2, "Буфет МП-1")],
 }
-# Этаж, стойка, код зала, поваров на смене.
-COUNTERS = {"floor-1": (1, "А", "cafe-1", 2), "floor-minus-1": (-1, "Б", "cafe-minus-1", 3)}
+# Кафе корпуса -> точка в модуле загруженности (свежие замеры зала нужны варианту «В зале»).
+CAMPUS_CANTEENS = {campus: {cafe[0]: cafe[7] for cafe in cafes} for campus, cafes in CAFES.items()}
 OPENS, CLOSES = time(8, 0), time(18, 0)     # без выходных: демо и репетиции идут в любой день
 
 # пары по шаблону расписания РТУ МИРЭА; большая перемена 12:10–12:40
@@ -40,29 +51,82 @@ BELLS = [
 
 BOTH = ("floor-1", "floor-minus-1")
 MINUS_1 = ("floor-minus-1",)
+UNIK = BOTH                                 # у двух залов Юника одно меню
+PANDA = ("panda",)
+CANTEEN = ("canteen",)
 
 # id, название, кафе, цена ₽, вид, минут работы, минут до готовности, допустимое ожидание, квота витрины,
-# халяль подтверждён, аллергены (docs/decisions.md, решение 19)
+# халяль подтверждён, аллергены (docs/decisions.md, решение 19), категория, описание
 DISHES = [
-    ("sandwich-chicken", "Сэндвич с курицей", BOTH, 260, "cook", 3, 3, 30, None, True, ["gluten"]),
-    ("tea-black", "Чай", BOTH, 60, "cook", 1, 1, 15, None, False, []),
-    ("omelet", "Омлет в духовке", BOTH, 190, "cook", 2, 8, 10, None, False, ["eggs", "milk"]),
-    ("soup-day", "Суп дня", MINUS_1, 180, "cook", 2, 6, 15, None, False, ["celery"]),
-    ("pizza", "Пицца", MINUS_1, 290, "cook", 1, 11, 10, None, False, ["gluten", "milk"]),
-    ("plov", "Плов", MINUS_1, 240, "cook", 6, 6, 20, None, True, []),
-    ("croissant", "Круассан", BOTH, 90, "stock", 0, 0, 60, 15, False, ["gluten", "milk", "eggs"]),
-    ("mors", "Морс", BOTH, 70, "stock", 0, 0, 60, 15, False, []),
+    ("sandwich-chicken", "Сэндвич с курицей", BOTH, 260, "cook", 3, 3, 30, None, True, ["gluten"], "snack",
+     "Курица гриль, томаты, салат, соус на хлебе чиабатта"),
+    ("tea-black", "Чай", BOTH, 60, "cook", 1, 1, 15, None, False, [], "drink", "Чёрный чай, 300 мл"),
+    ("omelet", "Омлет в духовке", BOTH, 190, "cook", 2, 8, 10, None, False, ["eggs", "milk"], "hot",
+     "Пышный омлет с зеленью"),
+    ("soup-day", "Суп дня", MINUS_1, 180, "cook", 2, 6, 15, None, False, ["celery"], "soup",
+     "Куриный суп с лапшой и овощами"),
+    ("pizza", "Пицца", MINUS_1, 290, "cook", 1, 11, 10, None, False, ["gluten", "milk"], "hot",
+     "Пепперони, моцарелла, томатный соус"),
+    ("plov", "Плов", MINUS_1, 240, "cook", 6, 6, 20, None, True, [], "hot", "Рис, говядина, морковь, специи"),
+    ("croissant", "Круассан", BOTH, 90, "stock", 0, 0, 60, 15, False, ["gluten", "milk", "eggs"], "snack",
+     "Сливочный круассан"),
+    ("mors", "Морс", BOTH, 70, "stock", 0, 0, 60, 15, False, [], "drink", "Клюквенный морс, 300 мл"),
 ]
 
 COFFEE_SHOP = [
-    ("coffee", "Капучино", ("floor-1",), 140, "cook", 2, 2, 10, None, False, ["milk"]),
-    ("apple-puff", "Слойка с яблоком", ("floor-1",), 110, "stock", 0, 0, 60, 20, False, ["gluten", "eggs", "milk"]),
+    ("coffee", "Капучино", ("floor-1",), 140, "cook", 2, 2, 10, None, False, ["milk"], "drink", "Капучино, 300 мл"),
+    ("apple-puff", "Слойка с яблоком", ("floor-1",), 110, "stock", 0, 0, 60, 20, False, ["gluten", "eggs", "milk"],
+     "snack", "Слоёное тесто, печёные яблоки"),
+]
+
+# Панда-кафе: азиатская кухня, своё меню
+PANDA_MENU = [
+    ("panda-wok", "Вок с курицей терияки", PANDA, 320, "cook", 4, 6, 10, None, False, ["gluten", "soy", "sesame"],
+     "hot", "Лапша удон, курица, овощи, соус терияки, кунжут"),
+    ("panda-rice", "Жареный рис с овощами", PANDA, 210, "cook", 3, 5, 15, None, True, ["eggs", "soy"], "hot",
+     "Рис, яйцо, морковь, кукуруза, зелёный горошек"),
+    ("panda-gyoza", "Гёдза с курицей, 6 шт.", PANDA, 260, "cook", 2, 7, 10, None, True, ["gluten", "soy"], "hot",
+     "Обжаренные пельмени с соусом понзу"),
+    ("panda-ramen", "Рамен с говядиной", PANDA, 360, "cook", 3, 8, 10, None, False, ["gluten", "soy", "eggs"], "soup",
+     "Бульон, лапша, говядина, яйцо, зелёный лук"),
+    ("panda-rolls", "Спринг-роллы с овощами", PANDA, 190, "stock", 0, 0, 60, 20, True, ["gluten"], "snack",
+     "Рисовая бумага, овощи, кисло-сладкий соус"),
+    ("panda-mochi", "Моти манго, 2 шт.", PANDA, 170, "stock", 0, 0, 120, 24, False, ["milk"], "dessert",
+     "Рисовое тесто, манговый крем"),
+    ("panda-bubble-tea", "Бабл-ти молочный", PANDA, 230, "cook", 2, 2, 10, None, False, ["milk"], "drink",
+     "Чёрный чай, молоко, шарики тапиоки, 400 мл"),
+    ("panda-green-tea", "Зелёный чай", PANDA, 90, "cook", 1, 1, 15, None, False, [], "drink", "Сенча, 300 мл"),
+]
+
+# Столовая: супы и комплексные обеды, своё меню
+CANTEEN_MENU = [
+    ("canteen-borscht", "Борщ со сметаной", CANTEEN, 150, "cook", 1, 3, 15, None, False, ["milk", "celery"], "soup",
+     "Свёкла, капуста, говядина, сметана"),
+    ("canteen-noodle", "Куриная лапша", CANTEEN, 130, "cook", 1, 3, 15, None, True, ["gluten", "eggs", "celery"],
+     "soup", "Домашняя лапша, курица, морковь"),
+    ("canteen-cutlet", "Котлета с картофельным пюре", CANTEEN, 240, "cook", 2, 5, 15, None, False,
+     ["gluten", "eggs", "milk"], "hot", "Котлета из говядины и свинины, пюре на молоке"),
+    ("canteen-buckwheat", "Гречка с говядиной", CANTEEN, 220, "cook", 2, 4, 15, None, True, [], "hot",
+     "Гречка, тушёная говядина, лук"),
+    ("canteen-syrniki", "Сырники со сметаной", CANTEEN, 170, "cook", 3, 8, 10, None, False, ["gluten", "eggs", "milk"],
+     "hot", "Три сырника, сметана"),
+    ("canteen-olivier", "Салат «Оливье»", CANTEEN, 120, "stock", 0, 0, 120, 30, False, ["eggs"], "salad",
+     "Картофель, курица, огурец, горошек, майонез"),
+    ("canteen-vinegret", "Винегрет", CANTEEN, 100, "stock", 0, 0, 120, 30, True, [], "salad",
+     "Свёкла, картофель, морковь, квашеная капуста"),
+    ("canteen-pie", "Пирожок с капустой", CANTEEN, 60, "stock", 0, 0, 120, 40, True, ["gluten", "eggs"], "snack",
+     "Печёный пирожок"),
+    ("canteen-kompot", "Компот из сухофруктов", CANTEEN, 60, "stock", 0, 0, 120, 40, True, [], "drink", "300 мл"),
+    ("canteen-tea", "Чай с лимоном", CANTEEN, 40, "cook", 1, 1, 15, None, False, [], "drink", "Чёрный чай, лимон"),
 ]
 
 
 def campus_menu(campus_id: str):
     if campus_id == "v78":
-        yield from DISHES
+        for dish_id, name, _cafes, *details in DISHES:
+            yield dish_id, name, UNIK, *details            # в обоих залах Юника меню одинаковое
+        yield from PANDA_MENU
+        yield from CANTEEN_MENU
         return
     for dish_id, name, cafes, *details in DISHES:
         if dish_id == "pizza" or (campus_id == "mp1" and dish_id == "plov"):
@@ -71,16 +135,22 @@ def campus_menu(campus_id: str):
     yield from COFFEE_SHOP
 
 
-# девять тестовых аккаунтов из раздела 14: имя для входа, роль, кафе, «Только 1-й этаж», подпись на экране входа
+# тестовые аккаунты из раздела 14 и сотрудники новых точек В-78: имя для входа, роль, кафе, «Только 1-й этаж», подпись на экране входа
 ACCOUNTS = [
     ("student-1", "student", None, False, "Студент"),
     ("student-2", "student", None, True, "Студент (только 1-й этаж)"),
     ("cook-floor-1", "cook", "floor-1", False, "Повар этажа 1"),
     ("cashier-floor-1", "cashier", "floor-1", False, "Кассир этажа 1"),
-    ("cook-floor-minus-1", "cook", "floor-minus-1", False, "Повар этажа −1"),
-    ("cashier-floor-minus-1", "cashier", "floor-minus-1", False, "Кассир этажа −1"),
+    ("cook-floor-minus-1", "cook", "floor-minus-1", False, "Повар этажа -1"),
+    ("cashier-floor-minus-1", "cashier", "floor-minus-1", False, "Кассир этажа -1"),
     ("admin-floor-1", "cafe_admin", "floor-1", False, "Администратор кафе этажа 1"),
-    ("admin-floor-minus-1", "cafe_admin", "floor-minus-1", False, "Администратор кафе этажа −1"),
+    ("admin-floor-minus-1", "cafe_admin", "floor-minus-1", False, "Администратор кафе этажа -1"),
+    ("cook-panda", "cook", "panda", False, "Повар Панда-кафе"),
+    ("cashier-panda", "cashier", "panda", False, "Кассир Панда-кафе"),
+    ("admin-panda", "cafe_admin", "panda", False, "Администратор Панда-кафе"),
+    ("cook-canteen", "cook", "canteen", False, "Повар Столовой"),
+    ("cashier-canteen", "cashier", "canteen", False, "Кассир Столовой"),
+    ("admin-canteen", "cafe_admin", "canteen", False, "Администратор Столовой"),
     ("service-admin", "service_admin", None, False, "Администратор сервиса"),
 ]
 RUSH_STUDENTS = 20
@@ -91,17 +161,30 @@ SHELF_CELLS = 30
 def seed(db: Session, load_students: int = 0, *, campus_id: str = "v78") -> None:
     now = clock.now()
     counters = CAMPUS_CANTEENS[campus_id]
-    for cafe_id, canteen_id in counters.items():
-        name = CANTEEN_NAMES[canteen_id]
-        floor, counter, hall, cooks = COUNTERS[cafe_id]
+    # До миграции 0005 точек не было. Только при первом заполнении добавляем
+    # описания к старым позициям. Позже администратор может очистить описание.
+    first_points_seed = db.scalar(text("SELECT NOT EXISTS (SELECT 1 FROM points)"))
+    for position, (point_id, point_name, about) in enumerate(POINTS[campus_id]):
+        db.execute(
+            text("""
+                INSERT INTO points (id, name, about, position) VALUES (:id, :name, :about, :position)
+                ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, about = EXCLUDED.about,
+                                               position = EXCLUDED.position
+            """),
+            {"id": point_id, "name": point_name, "about": about, "position": position},
+        )
+    for cafe_id, point_id, name, floor, counter, hall, cooks, _place in CAFES[campus_id]:
+        # Название и точка обновляются и в базе прежнего стенда.
         db.execute(
             text("""
                 INSERT INTO cafes (id, name, floor, counter_label, hall_code, assembly_by_cook, preorder_share,
-                                   counter_cap, shelf_cells, hold_min, max_cook_items, max_bags, items_per_bag)
-                VALUES (:id, :name, :floor, :counter, :hall, true, 0.8, 6, :cells, 15, 5, 2, 4)
-                ON CONFLICT (id) DO NOTHING
+                                   counter_cap, shelf_cells, hold_min, max_cook_items, max_bags, items_per_bag,
+                                   point_id)
+                VALUES (:id, :name, :floor, :counter, :hall, true, 0.8, 6, :cells, 15, 5, 2, 4, :point)
+                ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, point_id = EXCLUDED.point_id
             """),
-            {"id": cafe_id, "name": name, "floor": floor, "counter": counter, "hall": hall, "cells": SHELF_CELLS},
+            {"id": cafe_id, "name": name, "floor": floor, "counter": counter, "hall": hall, "cells": SHELF_CELLS,
+             "point": point_id},
         )
         for weekday in range(1, 8):
             db.execute(
@@ -149,9 +232,16 @@ def seed(db: Session, load_students: int = 0, *, campus_id: str = "v78") -> None
             {"pulse_id": pulse_id, "now": now},
         )
 
-    for dish_id, name, cafes, price, kind, work, lead, hold, quota, halal, allergens in campus_menu(campus_id):
-        db.execute(text("INSERT INTO dishes (id, name) VALUES (:id, :name) ON CONFLICT DO NOTHING"),
-                   {"id": dish_id, "name": name})
+    for (dish_id, name, cafes, price, kind, work, lead, hold, quota, halal, allergens,
+         category, description) in campus_menu(campus_id):
+        db.execute(
+            text("""
+                INSERT INTO dishes (id, name, category, description) VALUES (:id, :name, :category, :description)
+                ON CONFLICT (id) DO UPDATE SET description = EXCLUDED.description
+                    WHERE :first_points_seed AND dishes.description IS NULL
+            """),
+            {"id": dish_id, "name": name, "category": category, "description": description,
+             "first_points_seed": first_points_seed})
         for cafe_id in cafes:
             db.execute(
                 text("""
@@ -182,7 +272,7 @@ def add_user(db: Session, pulse_id: str, role: str, cafe_id: str | None, floor1_
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Тестовые данные двух кафе")
+    parser = argparse.ArgumentParser(description="Тестовые данные точек питания")
     parser.add_argument("--campus", choices=CAMPUS_CANTEENS, default="v78")
     parser.add_argument("--load-students", type=int, default=0, help="добавить студентов load-001…load-N")
     args = parser.parse_args()
