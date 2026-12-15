@@ -41,13 +41,16 @@ PRIVACY_NOTE = (
 )
 # Доля кадра, ниже которой фигуру дополнительно ищем на увеличенных фрагментах.
 DETAIL_MAX_BOX_AREA = 0.02
-CROWD_TILE_MAX_BOX_AREA = 0.08
 CROWD_BOOST_MIN_PEOPLE = 10
+CROWD_BOX_AREA = 0.035
+CROWD_DETAIL_CONF = 0.15
 DETAIL_EDGE_MARGIN = 0.015
 OVERVIEW_SIZE = 640
 CLOSEUP_RESCUE_SIZE = 480
 LIVE_FAST_SIZE = 768
-LIVE_CROWD_SIZE = 960
+LIVE_CROWD_SIZE = 1536
+CROWD_SIZE = 1792
+CROWD_ROW_SIZE = 2240
 FRAME_SIZE = 1120
 DETAIL_TILE_SIZE = 704
 
@@ -112,7 +115,7 @@ def _letterbox_rgb(
     return canvas, np.array([pad_x, pad_y, pad_x, pad_y]), np.array([new_w, new_h, new_w, new_h])
 
 
-def _merge_crop_boxes(full_frame: np.ndarray, crops: np.ndarray) -> np.ndarray:
+def _merge_crop_boxes(full_frame: np.ndarray, crops: np.ndarray, *, crowded: bool = False) -> np.ndarray:
     """Объединяет совпадающие рамки между масштабами и отбрасывает слабые дубли частей тела."""
     accepted = list(full_frame)
     for candidate in sorted(crops, key=lambda row: row[4], reverse=True):
@@ -145,10 +148,60 @@ def _merge_crop_boxes(full_frame: np.ndarray, crops: np.ndarray) -> np.ndarray:
                 (candidate[4] < 0.45) & (accepted_boxes[:, 4] - candidate[4] >= 0.10)
                 & similar_width & same_column & contained
             )
+            if crowded:
+                # На большом увеличении YOLO иногда обводит отдельно голову и туловище.
+                # Сравниваем верх рамок, чтобы не склеить сидящих друг за другом.
+                coverage = inter / np.minimum(area, other_areas)
+                aligned = (
+                    (np.abs(bounds[1] - others[:, 1]) < np.maximum(size[1], other_sizes[:, 1]) * 0.34)
+                    & (center_delta[:, 0] < np.maximum(size[0], other_sizes[:, 0]) * 0.45)
+                )
+                if np.any((iou > 0.4) | ((coverage > 0.65) & aligned) | ((coverage > 0.9) & (candidate[4] < 0.35))):
+                    continue
             if np.any((iou > PERSON_IOU_THRESHOLD) | (same_center & contained) | same_person_body | weaker_part):
                 continue
         accepted.append(candidate)
     return np.asarray(accepted).reshape(-1, 5)
+
+
+def _crowded(boxes: np.ndarray) -> bool:
+    areas = np.prod(boxes[:, 2:4] - boxes[:, :2], axis=1)
+    return np.count_nonzero((areas <= CROWD_BOX_AREA) & (boxes[:, 4] >= 0.25)) >= CROWD_BOOST_MIN_PEOPLE
+
+
+def _merge_crowd(*passes: np.ndarray) -> np.ndarray:
+    """Сортировка общая для всех масштабов, слабый повтор не заменяет уверенную рамку."""
+    boxes = np.concatenate(passes)
+    if not len(boxes):
+        return boxes
+    areas = np.prod(boxes[:, 2:4] - boxes[:, :2], axis=1)
+    # Единичные мелкие предметы на столе не должны добавляться при низком пороге.
+    keep = (areas >= np.median(areas) * 0.13) | (boxes[:, 4] >= 0.35)
+    return _merge_crop_boxes(np.empty((0, 5)), boxes[keep], crowded=True)
+
+
+def _distant_region(boxes: np.ndarray, *, crowded: bool) -> np.ndarray | None:
+    """Находим самую плотную полосу мелких фигур независимо от положения камеры."""
+    if len(boxes) < 3:
+        return None
+    areas = np.prod(boxes[:, 2:4] - boxes[:, :2], axis=1)
+    limit = min(np.quantile(areas, 0.35), 0.012) if crowded else 0.006
+    small = boxes[areas <= limit]
+    if len(small) < 3:
+        return None
+    width, height = np.median(small[:, 2:4] - small[:, :2], axis=0)
+    centers = (small[:, 1] + small[:, 3]) / 2
+    rows = np.abs(centers[:, None] - centers) < height * 1.15
+    group = small[rows[rows.sum(axis=1).argmax()]]
+    if len(group) < 3:
+        return None
+    pad = np.array([width * 1.8, height * 0.8])
+    start = np.maximum(0, group[:, :2].min(axis=0) - pad)
+    end = np.minimum(1, group[:, 2:4].max(axis=0) + pad)
+    # Не увеличиваем почти весь кадр, если группы разбросаны.
+    if (end - start).prod() > (0.36 if crowded else 0.25):
+        return None
+    return np.concatenate([start, end])
 
 
 class PeopleDetector:
@@ -183,7 +236,8 @@ class PeopleDetector:
             if CV_DETECTOR_MODE in ("auto", "onnx") and ort is not None and ONNX_MODEL_PATH.exists():
                 try:
                     sess_opts = ort.SessionOptions()
-                    sess_opts.intra_op_num_threads = max(1, min(4, os.cpu_count() or 2))
+                    cores = os.cpu_count() or 2
+                    sess_opts.intra_op_num_threads = min(8, cores, max(4, cores // 2))
                     sess = ort.InferenceSession(
                         str(ONNX_MODEL_PATH),
                         sess_options=sess_opts,
@@ -296,6 +350,7 @@ class PeopleDetector:
 
         final_mask = np.ones(len(p_coords), dtype=bool)
         p_areas = np.prod(p_coords[:, 2:] - p_coords[:, :2], axis=1)
+        crowded = _crowded(np.column_stack((p_coords, p_scores)))
         d_areas = np.prod(d_coords[:, 2:] - d_coords[:, :2], axis=1) if len(d_coords) else np.empty((0,))
         for i in range(len(p_coords)):
             sc = float(p_scores[i])
@@ -319,40 +374,101 @@ class PeopleDetector:
                     & ((sc - d_scores) < 0.30)
                     & ((iou >= 0.45) | (cover_p >= 0.55))
                 )
+                if crowded and area <= CROWD_BOX_AREA:
+                    # За столом спинка часто перекрывает нижнюю часть сидящего.
+                    # В плотном ряду отсеиваем лишь почти совпадающие рамки.
+                    rival &= iou >= 0.75
                 if np.any(rival):
                     final_mask[i] = False
 
         return np.column_stack((p_coords[final_mask], p_scores[final_mask]))
 
-    def _detect_onnx_live_rgb(self, frame_rgb: np.ndarray) -> list[PersonBox]:
-        """
-        Быстрый потоковый режим для живой камеры (10–15 FPS на CPU):
-        - один чистый проход без жёсткого отсечения 0.70, чтобы не терять лица/профили у камеры;
-        - авто-спасение очень крупных лиц (вплотную к веб-камере) на уменьшенном масштабе 480px;
-        - авто-повышение детализации до 960px, если в кадре видна плотная толпа (>= 8 человек).
-        """
+    def _crop_pass(
+        self, frame: np.ndarray, rect: tuple[int, int, int, int], target: int, threshold: float,
+    ) -> np.ndarray:
+        """Возвращает только целые фигуры в координатах исходного кадра."""
+        h, w = frame.shape[:2]
+        x, y, right, bottom = rect
+        if right <= x or bottom <= y:
+            return np.empty((0, 5))
+        # Ограничиваем затраты для почти квадратного фрагмента (~2.5 Мп).
+        ratio = max(right - x, bottom - y) / min(right - x, bottom - y)
+        target = min(target, int(np.sqrt(2_500_000 * ratio) // 32) * 32)
+        boxes = self._onnx_pass(frame[y:bottom, x:right], target, threshold)
+        inside = np.ones(len(boxes), dtype=bool)
+        if x > 0:
+            inside &= boxes[:, 0] > DETAIL_EDGE_MARGIN
+        if y > 0:
+            inside &= boxes[:, 1] > DETAIL_EDGE_MARGIN
+        if right < w:
+            inside &= boxes[:, 2] < 1 - DETAIL_EDGE_MARGIN
+        if bottom < h:
+            inside &= boxes[:, 3] < 1 - DETAIL_EDGE_MARGIN
+        boxes = boxes[inside]
+        boxes[:, :4] = (
+            boxes[:, :4] * [right - x, bottom - y, right - x, bottom - y] + [x, y, x, y]
+        ) / [w, h, w, h]
+        return boxes
+
+    def _overview_pass(self, frame: np.ndarray, target: int, threshold: float) -> tuple[np.ndarray, bool]:
+        # Несколько фигур меньше 0.1% площади кадра могут все оказаться ниже
+        # обычного порога. Слабые кандидаты только запускают проверку с увеличением.
+        proposals = self._onnx_pass(frame, target, min(threshold, 0.10))
+        accepted = proposals[proposals[:, 4] >= threshold]
+        areas = np.prod(proposals[:, 2:4] - proposals[:, :2], axis=1)
+        zoom = _crowded(accepted) or np.count_nonzero(areas <= 0.001) >= 4
+        return accepted, zoom
+
+    def _refine_crowd(self, frame: np.ndarray, first: np.ndarray, *, live: bool) -> np.ndarray:
+        # Большой проход заменяет четыре почти равномасштабных фрагмента.
+        target = LIVE_CROWD_SIZE if live else CROWD_SIZE
+        detail = self._onnx_pass(frame, target, min(PERSON_CONF_THRESHOLD, CROWD_DETAIL_CONF))
+        boxes = _merge_crowd(first, detail)
+        if not live:
+            region = _distant_region(boxes, crowded=True)
+            if region is not None:
+                h, w = frame.shape[:2]
+                rect = tuple(np.rint(region * [w, h, w, h]).astype(int))
+                row = self._crop_pass(frame, rect, CROWD_ROW_SIZE, 0.18)
+                boxes = _merge_crowd(boxes, row)
+        return boxes
+
+    def _detect_onnx_live_rgb(self, frame_rgb: np.ndarray, *, crowded: bool = False) -> list[PersonBox]:
+        """Один проход на обычном кадре, дополнительный зум только при необходимости."""
         h, w = frame_rgb.shape[:2]
         longest = max(h, w)
         live_conf = min(PERSON_CONF_THRESHOLD, 0.25)
         target = OVERVIEW_SIZE if longest <= OVERVIEW_SIZE else LIVE_FAST_SIZE
-        detections = self._onnx_pass(frame_rgb, target, live_conf)
-
+        if crowded:
+            # Подсказка от предыдущего кадра экономит обзорный проход. Состав
+            # зала проверяем заново, сервер не хранит снимки или историю камер.
+            detections = self._onnx_pass(frame_rgb, LIVE_CROWD_SIZE, min(live_conf, CROWD_DETAIL_CONF))
+            dense = _crowded(detections)
+            if dense:
+                detections = _merge_crowd(detections)
+            else:
+                detections = detections[detections[:, 4] >= live_conf]
+        if not crowded or not len(detections):
+            detections, dense = self._overview_pass(frame_rgb, target, live_conf)
+            if dense:
+                detections = self._refine_crowd(frame_rgb, detections, live=True)
         if len(detections) == 0 and longest >= OVERVIEW_SIZE:
-            # Когда человек сидит очень близко к веб-камере (видны только лицо и плечи),
-            # на 480px вся голова и плечи целиком попадают в рецептивное поле YOLO.
             detections = self._onnx_pass(frame_rgb, CLOSEUP_RESCUE_SIZE, max(live_conf, 0.32))
-        elif len(detections) >= 8 and target < LIVE_CROWD_SIZE and longest >= LIVE_FAST_SIZE:
-            # Плотный зал в прямом эфире: один проход на 960px резко улучшает дальний ряд (~90 мс).
-            detections = self._onnx_pass(frame_rgb, LIVE_CROWD_SIZE, live_conf)
+        elif not dense:
+            region = _distant_region(detections, crowded=False)
+            if region is not None:
+                rect = tuple(np.rint(region * [w, h, w, h]).astype(int))
+                extra = self._crop_pass(frame_rgb, rect, 512, live_conf)
+                areas = np.prod(extra[:, 2:4] - extra[:, :2], axis=1)
+                detections = _merge_crop_boxes(detections, extra[areas <= DETAIL_MAX_BOX_AREA])
 
-        if len(detections):
+        if len(detections) and not dense:
             detections = _merge_crop_boxes(np.empty((0, 5)), detections)
             at_edge = np.any(detections[:, :2] < DETAIL_EDGE_MARGIN, axis=1) | np.any(
                 detections[:, 2:4] > 1 - DETAIL_EDGE_MARGIN, axis=1
             )
             areas = np.prod(detections[:, 2:4] - detections[:, :2], axis=1)
-            # Отсекаем только мелкий низкоуверенный шум у самой кромки; реальные лица у края оставляем.
-            tiny_edge_noise = at_edge & (areas < 0.025) & (detections[:, 4] < 0.36)
+            tiny_edge_noise = at_edge & (areas < 0.05) & (detections[:, 4] < 0.36)
             detections = detections[~tiny_edge_noise]
 
         return [
@@ -364,76 +480,48 @@ class PeopleDetector:
         h, w = frame_rgb.shape[:2]
         longest = max(h, w)
         target = OVERVIEW_SIZE if longest < 640 else (960 if longest <= 960 else FRAME_SIZE)
-        detections = self._onnx_pass(frame_rgb, target, PERSON_CONF_THRESHOLD)
+        detections, zoom = self._overview_pass(frame_rgb, target, PERSON_CONF_THRESHOLD)
 
-        # Режим плотного зала / толпы: если на общем проходе уже >= 10 человек,
-        # повышаем разрешение и снижаем порог для дальних очередей и сидящих спиной людей.
-        dense_crowd = len(detections) >= CROWD_BOOST_MIN_PEOPLE
-        if dense_crowd and target < FRAME_SIZE:
-            detections = self._onnx_pass(frame_rgb, FRAME_SIZE, min(PERSON_CONF_THRESHOLD, 0.22))
-
-        crop_threshold = min(PERSON_CONF_THRESHOLD, 0.24) if dense_crowd else max(PERSON_CONF_THRESHOLD, 0.36)
-        if target > OVERVIEW_SIZE:
-            # На меньшем масштабе человек у камеры помещается в поле зрения модели целиком.
-            # Оставляем его рамку с общего плана, а зум используем для небольших фигур.
+        if zoom:
+            detections = self._refine_crowd(frame_rgb, detections, live=False)
+        elif target > OVERVIEW_SIZE:
+            crop_threshold = max(PERSON_CONF_THRESHOLD, 0.36)
             overview = self._onnx_pass(frame_rgb, OVERVIEW_SIZE, max(PERSON_CONF_THRESHOLD, 0.42))
             overview_area = np.prod(overview[:, 2:4] - overview[:, :2], axis=1)
             near = overview[overview_area > DETAIL_MAX_BOX_AREA]
-
             at_edge = np.any(detections[:, :2] < DETAIL_EDGE_MARGIN, axis=1) | np.any(
                 detections[:, 2:4] > 1 - DETAIL_EDGE_MARGIN, axis=1
             )
             areas = np.prod(detections[:, 2:4] - detections[:, :2], axis=1)
-            if dense_crowd:
-                keep = (~at_edge & (detections[:, 4] >= 0.24)) | (detections[:, 4] >= 0.36)
-                detections = _merge_crop_boxes(near, detections[keep])
-            else:
-                confident_near = detections[:, 4] >= max(PERSON_CONF_THRESHOLD, 0.70)
-                mid_non_edge = (
-                    (areas > DETAIL_MAX_BOX_AREA)
-                    & (areas <= 0.14)
-                    & (~at_edge)
-                    & (detections[:, 4] >= 0.62)
-                )
-                credible_far = (areas <= DETAIL_MAX_BOX_AREA) & (~at_edge | (detections[:, 4] >= crop_threshold))
-                detections = _merge_crop_boxes(near, detections[confident_near | mid_non_edge | credible_far])
+            confident_near = detections[:, 4] >= max(PERSON_CONF_THRESHOLD, 0.70)
+            mid_non_edge = (
+                (areas > DETAIL_MAX_BOX_AREA)
+                & (areas <= 0.14)
+                & (~at_edge)
+                & (detections[:, 4] >= 0.62)
+            )
+            credible_far = (areas <= DETAIL_MAX_BOX_AREA) & (~at_edge | (detections[:, 4] >= crop_threshold))
+            detections = _merge_crop_boxes(near, detections[confident_near | mid_non_edge | credible_far])
 
-        run_tiles = (longest >= 720 and min(h, w) >= 400) or (
-            dense_crowd and longest >= 600 and min(h, w) >= 340
-        )
-        if run_tiles:
-            # Перекрывающиеся фрагменты увеличивают мелкие фигуры в дальних рядах.
-            # Рамки, обрезанные внутренним краем, оставляем соседнему фрагменту.
-            tile_h, tile_w = round(h * 0.62), round(w * 0.62)
-            tile_max_area = CROWD_TILE_MAX_BOX_AREA if dense_crowd else DETAIL_MAX_BOX_AREA
-            tiles = []
-            for y in (0, h - tile_h):
-                for x in (0, w - tile_w):
-                    tile = frame_rgb[y : y + tile_h, x : x + tile_w]
-                    boxes = self._onnx_pass(tile, DETAIL_TILE_SIZE, crop_threshold)
-                    inside = np.ones(len(boxes), dtype=bool)
-                    if x > 0:
-                        inside &= boxes[:, 0] > DETAIL_EDGE_MARGIN
-                    if y > 0:
-                        inside &= boxes[:, 1] > DETAIL_EDGE_MARGIN
-                    if x + tile_w < w:
-                        inside &= boxes[:, 2] < 1 - DETAIL_EDGE_MARGIN
-                    if y + tile_h < h:
-                        inside &= boxes[:, 3] < 1 - DETAIL_EDGE_MARGIN
-                    boxes = boxes[inside]
-                    boxes[:, :4] = (
-                        boxes[:, :4] * [tile_w, tile_h, tile_w, tile_h] + [x, y, x, y]
-                    ) / [w, h, w, h]
-                    areas = np.prod(boxes[:, 2:4] - boxes[:, :2], axis=1)
-                    tiles.append(boxes[areas <= tile_max_area])
-            detections = _merge_crop_boxes(detections, np.concatenate(tiles))
+            if longest >= 720 and min(h, w) >= 400:
+                tile_h, tile_w = round(h * 0.62), round(w * 0.62)
+                tiles = []
+                for y in (0, h - tile_h):
+                    for x in (0, w - tile_w):
+                        rect = (x, y, x + tile_w, y + tile_h)
+                        boxes = self._crop_pass(frame_rgb, rect, DETAIL_TILE_SIZE, crop_threshold)
+                        areas = np.prod(boxes[:, 2:4] - boxes[:, :2], axis=1)
+                        tiles.append(boxes[areas <= DETAIL_MAX_BOX_AREA])
+                detections = _merge_crop_boxes(detections, np.concatenate(tiles))
 
         return [
             PersonBox(x=x1, y=y1, w=x2 - x1, h=y2 - y1, confidence=score)
             for x1, y1, x2, y2, score in detections
         ]
 
-    def preview_camera_frame(self, data: bytes, *, live: bool = False) -> CameraTestOut:
+    def preview_camera_frame(
+        self, data: bytes, *, live: bool = False, crowded: bool = False,
+    ) -> CameraTestOut:
         """Анализ одного JPEG без изменения данных точки питания."""
         try:
             with Image.open(io.BytesIO(data), formats=("JPEG",)) as image:
@@ -445,7 +533,7 @@ class PeopleDetector:
 
         self._ensure_init()
         if self._ort_session is not None:
-            boxes = self._detect_onnx_live_rgb(frame) if live else self._detect_onnx_rgb(frame)
+            boxes = self._detect_onnx_live_rgb(frame, crowded=crowded) if live else self._detect_onnx_rgb(frame)
             return CameraTestOut(count=len(boxes), detector=self._backend_name, boxes=boxes)
         count, backend = self.count_in_frame_rgb(frame, live=live)
         return CameraTestOut(count=count, detector=backend, boxes=[])
@@ -459,9 +547,11 @@ class PeopleDetector:
         if self._ort_session is not None:
             if live:
                 return len(self._detect_onnx_rgb(frame_rgb)), self._backend_name
-            # Для загрузок оператора сохраняем один проход на кадр и отсечение мелкого шума.
+            # На выборках из видео оператора уточняем только плотные сцены.
             target = 960 if max(frame_rgb.shape[:2]) >= 1000 else 640
             detections = self._onnx_pass(frame_rgb, target, PERSON_CONF_THRESHOLD, min_side=12)
+            if _crowded(detections):
+                detections = self._refine_crowd(frame_rgb, detections, live=True)
             return len(detections), self._backend_name
 
         if self._yolo_model is not None:
@@ -529,6 +619,9 @@ class PeopleDetector:
         except Exception:
             raise ValueError("Не удалось прочитать изображение. Поддерживаются JPG, PNG, WEBP.")
 
+        self._ensure_init()
+        if self._ort_session is not None:
+            return len(self._detect_onnx_rgb(frame_rgb)), 1, self._backend_name
         count, backend = self.count_in_frame_rgb(frame_rgb)
         return count, 1, backend
 

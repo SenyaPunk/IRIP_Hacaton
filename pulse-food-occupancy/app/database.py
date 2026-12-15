@@ -6,12 +6,38 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Iterator, Optional
 
+from app import config
 from app.config import DB_PATH
 from app.models import compute_status, utc_now_iso
 
 
-def _hash_password(password: str, salt: str = "dynasty_demo_salt_v1") -> str:
-    return hashlib.sha256(f"{salt}:{password}".encode("utf-8")).hexdigest()
+def _hash_password(password: str, *, salt: str | None = None, rounds: int = 600_000) -> str:
+    salt = salt or secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), rounds)
+    return f"pbkdf2_sha256${rounds}${salt}${digest.hex()}"
+
+
+def _password_matches(password: str, stored: str) -> bool:
+    if stored.startswith("pbkdf2_sha256$"):
+        _, rounds, salt, _ = stored.split("$")
+        candidate = _hash_password(password, salt=salt, rounds=int(rounds))
+    else:
+        # Пароли, созданные ранними локальными сборками.
+        candidate = hashlib.sha256(f"dynasty_demo_salt_v1:{password}".encode()).hexdigest()
+    return secrets.compare_digest(candidate, stored)
+
+
+def _configure_staff(conn: sqlite3.Connection) -> None:
+    """Пароль оператора сохраняется при перезапуске без переменной окружения."""
+    if config.FOOD_STAFF_PASSWORD is None:
+        return
+    password = config.FOOD_STAFF_PASSWORD.strip()
+    if not 2 <= len(password) <= 64:
+        raise ValueError("FOOD_STAFF_PASSWORD должен содержать от 2 до 64 символов")
+    row = conn.execute("SELECT password_hash FROM users WHERE username = 'staff'").fetchone()
+    if row and not _password_matches(password, row["password_hash"]):
+        conn.execute("UPDATE users SET password_hash = ? WHERE username = 'staff'", (_hash_password(password),))
+        conn.execute("DELETE FROM sessions WHERE username = 'staff'")
 
 
 def get_db_path() -> Path:
@@ -87,6 +113,7 @@ def init_db(db_path: Optional[Path] = None) -> None:
             """
         )
         _seed_if_empty(conn)
+        _configure_staff(conn)
 
 
 def _seed_if_empty(conn: sqlite3.Connection) -> None:
@@ -95,8 +122,8 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
         conn.executemany(
             "INSERT INTO users(username, password_hash, display_name, role) VALUES (?, ?, ?, ?)",
             [
-                ("student", _hash_password("student123"), "Студент (тестовый)", "student"),
-                ("staff", _hash_password("staff123"), "Оператор буфета (тестовый)", "staff"),
+                ("student", _hash_password("student123"), "Студент", "student"),
+                ("staff", _hash_password((config.FOOD_STAFF_PASSWORD or "staff123").strip()), "Оператор буфета", "staff"),
             ],
         )
 
@@ -186,7 +213,7 @@ def authenticate_user(username: str, password: str, db_path: Optional[Path] = No
         ).fetchone()
         if not row:
             return None
-        if row["password_hash"] != _hash_password(password):
+        if not _password_matches(password, row["password_hash"]):
             return None
         token = secrets.token_urlsafe(24)
         conn.execute(

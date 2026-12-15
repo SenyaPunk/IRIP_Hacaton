@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createLiveCountFilter } from '../app/static/camera-count.js';
+import { createLiveCountFilter, createLiveProfile } from '../app/static/camera-count.js';
 
 const sequences = [
   ['empty room', [0, 0, 0], [0, 0, 0]],
@@ -34,4 +34,20 @@ test('camera sessions do not share counts', () => {
   assert.equal(second(2, 0), 2);
   assert.equal(first(7, 250), 8);
   assert.equal(second(3, 250), 2);
+});
+
+test('slow frames do not shrink a crowd, and a new camera starts fresh', () => {
+  const profile = createLiveProfile();
+  const group = Array(10).fill({ w: 0.08, h: 0.1, confidence: 0.7 });
+  for (let i = 0; i < 5; i++) {
+    assert.deepEqual(profile(group, 460), { edge: 960, quality: 0.85, crowded: true });
+  }
+  assert.equal(createLiveProfile()().crowded, false);
+  assert.equal(profile(group.slice(1), 300).edge, 800);
+  assert.equal(profile([], 300).edge, 800);
+  assert.equal(profile([], 300).edge, 640);
+  for (let i = 0; i < 5; i++) profile([], 90);
+  profile([], 170);
+  for (let i = 0; i < 7; i++) assert.equal(profile([], 90).edge, 640);
+  assert.equal(profile([], 90).edge, 800);
 });

@@ -1,0 +1,93 @@
+.ot-view {
+  margin: 18px auto 0;
+  max-width: 930px;
+  overflow-wrap: anywhere;
+}
+.ot-head, .ot-actions, .ot-line, .ot-history, .ot-history > button:first-child {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.ot-head {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  margin-bottom: 14px;
+}
+.ot-head .link { display: inline-flex; align-items: center; gap: 6px; min-height: 36px }
+.ot-head .link:first-child { justify-self: start }
+.ot-head .link:last-child { justify-self: end }
+.ot-actions { flex-wrap: wrap; gap: 8px }
+.ot-line { justify-content: space-between; padding: 3px 0 }
+.ot-line > :last-child { flex-shrink: 0 }
+.ot-line > :last-child, .ot-window, .ot-number, .ot-history strong { font-variant-numeric: tabular-nums }
+.ot-muted, .ot-removed { color: var(--muted); font-size: 13px; line-height: 20px }
+.ot-removed { text-decoration: line-through }
+.ot-warning, .ot-danger { color: var(--red) }
+.ot-view > p { margin: 8px 0 16px }
+.ot-view .badge { --status: var(--gray); white-space: nowrap }
+.ot-view :is(.ot-paid,.ot-cooking,.ot-awaiting_payment) { --status: var(--link) }
+.ot-view :is(.ot-ready,.ot-issued) { --status: var(--green) }
+.ot-view :is(.ot-awaiting_decision,.ot-cancelled) { --status: var(--red) }
+.ot-history { border-top: 1px solid var(--line); gap: 18px }
+.ot-history:last-child { border-bottom: 1px solid var(--line) }
+.ot-history > button:first-child {
+  padding: 14px 0;
+  flex: 1;
+  min-width: 0;
+  justify-content: space-between;
+}
+.ot-history-info { display: grid; flex: 1; gap: 4px; min-width: 0 }
+.ot-history .icon { color: var(--muted) }
+.ot-history > button:first-child > strong { white-space: nowrap }
+.ot-view details > summary { padding: 2px 0 }
+.ot-view details[open] > summary { margin-bottom: 10px }
+.ot-view details .ot-muted { margin-bottom: 6px }
+.ot-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 16px 24px;
+  align-items: start;
+}
+.ot-grid.ot-finished { grid-template-columns: minmax(0, 1fr); max-width: 600px; margin-inline: auto }
+.ot-summary { grid-column: 1; grid-row: 1 / span 2 }
+.ot-main, .ot-pass { grid-column: 2 }
+.ot-block {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.ot-block + .ot-block { margin-top: 12px }
+.ot-total { margin-top: 9px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 15px }
+.ot-window { font-size: 18px; line-height: 28px }
+.ot-block .btn { white-space: normal; text-align: center; min-height: 38px }
+.ot-cancel button { min-height: 34px }
+.ot-cancel p { margin-bottom: 8px }
+.ot-cancel .ot-danger.btn { border-color: var(--red) }
+.ot-decision { border-color: var(--primary) }
+.ot-main strong { color: var(--link) }
+.ot-pay .ot-actions > * { flex: 1 }
+.ot-pickup { justify-items: center; text-align: center; gap: 10px }
+.ot-qr { display: block; width: min(188px, 100%); height: auto; aspect-ratio: 1; border-radius: 8px; background: white; padding: 6px }
+.ot-number { font-size: 24px; line-height: 32px; letter-spacing: 3px }
+.ot-pickup .link { min-height: 32px }
+@media (hover: hover) {
+  .ot-history > button:first-child:hover .icon, .ot-history > button:first-child:hover strong { color: var(--link) }
+}
+@media (max-width: 739px) {
+  .ot-grid { display: flex; flex-direction: column; align-items: stretch; gap: 12px }
+  .ot-pass:not(.ot-main ~ .ot-pass) { order: -1 }
+  .ot-block { padding: 14px }
+  .ot-head { gap: 4px }
+  .ot-head h2 { font-size: 15px }
+  .ot-head .link { font-size: 13px; gap: 4px }
+  .ot-history { gap: 8px; flex-wrap: wrap }
+  .ot-history > button:first-child { flex-basis: 100%; gap: 6px }
+  .ot-history > .link { padding: 0 0 12px; margin-top: -10px }
+}
+@media (max-width: 359px) {
+  .ot-head .icon { display: none }
+  .ot-head .link { font-size: 12px }
+}

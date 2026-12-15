@@ -1,4 +1,4 @@
-import { renderOrder } from './food-order.js';
+import { foodAccess } from './food-access.js';
 
 const $ = id => document.getElementById(id);
 const icon = name => `<svg class="icon" aria-hidden="true"><use href="/static/icons.svg#${name}"></use></svg>`;
@@ -11,6 +11,7 @@ const isWide = matchMedia('(min-width: 992px)');
 const days = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
 const state = {
   token: localStorage.getItem(tokenKey), user: null, places: [], campuses: [], campus: null,
+  testTools: false, account: null,
   focus: null, day: Math.min(5, (new Date().getDay() + 6) % 7),
 };
 
@@ -53,13 +54,13 @@ function setSession(session) {
   if (state.token) localStorage.setItem(tokenKey, state.token);
   else localStorage.removeItem(tokenKey);
   const staff = state.user?.role === 'staff';
+  if (state.campus && location.hash === '#order') prepareOrder();
   $('roleLabel').textContent = staff ? 'Оператор' : 'Студент';
   $('openStaff').hidden = !staff || !isFood;
   $('logout').hidden = !state.token;
-  $('manage').setAttribute('aria-label', staff ? 'Панель оператора' : 'Настройки сервиса');
-  $('manage').querySelector('use').setAttribute('href', '/static/icons.svg#' + (staff ? 'settings' : 'more'));
-  for (const role of document.querySelectorAll('[data-role]'))
-    role.setAttribute('aria-pressed', role.dataset.role === (state.user?.role || 'student'));
+  $('manage').hidden = !staff;
+  $('staffLogin').hidden = staff;
+  $('accountTitle').textContent = staff ? 'Оператор' : 'Студент';
 }
 
 function profile() {
@@ -79,27 +80,27 @@ $('logout').onclick = async () => {
   $('accountDialog').close();
 };
 
-// Демо-аккаунты принадлежат только локальному прототипу.
-for (const role of document.querySelectorAll('[data-role]')) {
-  role.onclick = async () => {
-    const username = role.dataset.role;
-    const roles = document.querySelectorAll('[data-role]');
-    roles.forEach(r => r.disabled = true);
-    try {
-      if (state.user?.role !== username) {
-        await logout();
-        const password = username === 'staff' ? 'staff123' : 'student123';
-        setSession(await api('auth/login', 'POST', {username, password}));
-      }
-      if (!$('accountDialog').open) return;
-      $('accountDialog').close();
-      if (username === 'staff' && isFood) openStaff();
-    } catch (error) {
-      $('accountError').textContent = error.message;
-      $('accountError').hidden = false;
-    } finally { roles.forEach(r => r.disabled = false); }
-  };
-}
+$('accountDialog').addEventListener('close', () => {
+  $('login').reset();
+  $('staffLogin').open = false;
+});
+$('login').onsubmit = async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const submit = form.querySelector('button');
+  submit.disabled = true;
+  $('accountError').hidden = true;
+  try {
+    const session = await api('auth/login', 'POST', Object.fromEntries(new FormData(form)));
+    if (!$('accountDialog').open) return;
+    setSession(session);
+    $('accountDialog').close();
+    if (session.user.role === 'staff' && isFood && location.hash !== '#order') openStaff();
+  } catch (error) {
+    $('accountError').textContent = error.message;
+    $('accountError').hidden = false;
+  } finally { submit.disabled = false; }
+};
 
 function segments(container, options, selected, pick) {
   container.replaceChildren(...options.map(([value, name]) => {
@@ -153,6 +154,7 @@ function selectCampus(campus) {
   setCampusMenu(!campus);
   $('campusContent').hidden = !campus;
   if (!campus) {
+    releaseOrder();
     state.campus = null;
     return;
   }
@@ -177,12 +179,17 @@ function restoreCampus() {
 
 function showFoodSection() {
   if (!state.campus) return;
-  const ordering = location.hash === '#order';
+  const campus = state.campuses.find(item => item.id === state.campus);
+  const { enabled, ordering, redirect } = foodAccess(campus, location.hash);
+  $('foodSections').hidden = $('orderPanel').hidden = !enabled;
+  if (redirect) history.replaceState(history.state, '', '#occupancy');
   $('occupancyTab').setAttribute('aria-current', ordering ? 'false' : 'location');
   $('orderTab').setAttribute('aria-current', ordering ? 'location' : 'false');
   $('occupancyPanel').inert = ordering;
   $('orderPanel').inert = !ordering;
   if (!ordering) {
+    releaseOrder();
+    if (!enabled) $('orderPanel').replaceChildren();
     refresh();
     if (isWide.matches && state.focus) loadForecast();
     return;
@@ -194,13 +201,37 @@ function showFoodSection() {
   prepareOrder();
 }
 
-function prepareOrder() {
-  const panel = $('orderPanel');
-  // При возврате в тот же корпус сохраняем содержимое раздела заказа.
-  if (panel.dataset.campusId !== state.campus) {
-    const campus = state.campuses.find(item => item.id === state.campus);
-    panel.dataset.campusId = campus.id;
-    renderOrder(panel, campus);
+let orderKey, disposeOrder;
+function releaseOrder() {
+  orderKey = null;
+  disposeOrder?.();
+  disposeOrder = null;
+}
+
+async function prepareOrder() {
+  const campus = state.campuses.find(item => item.id === state.campus);
+  if (!foodAccess(campus, location.hash).enabled) return;
+  const staff = state.user?.role === 'staff';
+  const key = [campus.id, staff, state.testTools, state.account, state.token].join(':');
+  if (orderKey === key) return;
+  releaseOrder();
+  orderKey = key;
+  const host = document.createElement('div');
+  $('orderPanel').replaceChildren(host);
+  host.innerHTML = '<p class="hint block">Загружаем заказы…</p>';
+  // Не читаем корзину и сохранённые коды до подтверждения текущей сессии.
+  if (!staff && !state.account) return;
+  try {
+    const { renderOrder } = await import('./food-order.js?v=4');
+    if (key === orderKey && host.isConnected)
+      disposeOrder = renderOrder(host, { campus, staff, escapeText, token: state.token,
+        testTools: state.testTools, account: state.account });
+  } catch (error) {
+    if (key !== orderKey || !host.isConnected) return;
+    console.error(error);
+    orderKey = null;
+    host.innerHTML = '<p class="notice">Не удалось загрузить заказы. <button class="link">Повторить</button></p>';
+    host.querySelector('button').onclick = prepareOrder;
   }
 }
 
@@ -211,12 +242,14 @@ function initFoodPaging() {
   let suppressClick = false;
 
   function turnPage(direction) {
+    if (tabs.hidden) return;
     const ordering = $('occupancyPanel').inert;
     if (direction > 0 && !ordering) location.hash = '#order';
     if (direction < 0 && ordering) location.hash = '#occupancy';
   }
 
   tabs.addEventListener('keydown', event => {
+    if (tabs.hidden) return;
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
     event.preventDefault();
@@ -226,6 +259,7 @@ function initFoodPaging() {
   });
 
   function reset() {
+    if (gesture?.page === 0 && location.hash !== '#order') releaseOrder();
     gesture = null;
     content.classList.remove('swiping');
     content.style.removeProperty('--position');
@@ -233,7 +267,8 @@ function initFoodPaging() {
   content.addEventListener('pointerdown', event => {
     reset();
     suppressClick = false;
-    if (!event.isPrimary || event.button !== 0 || event.target.closest('input, textarea, select, [contenteditable]')) return;
+    if (tabs.hidden) return;
+    if (!event.isPrimary || event.button !== 0 || event.target.closest('input, textarea, select, dialog, [contenteditable]')) return;
     gesture = {
       id: event.pointerId, x: event.clientX, y: event.clientY,
       page: Number($('occupancyPanel').inert), slider: tabs.contains(event.target),
@@ -241,6 +276,7 @@ function initFoodPaging() {
   });
   content.addEventListener('pointermove', event => {
     if (gesture?.id !== event.pointerId) return;
+    if (tabs.hidden) return reset();
     if (!event.buttons && event.pointerType === 'mouse') return reset();
     const dx = event.clientX - gesture.x;
     const dy = event.clientY - gesture.y;
@@ -253,7 +289,7 @@ function initFoodPaging() {
     }
     // У ползунка путь вдвое короче, чем у экрана.
     const delta = dx * (gesture.slider ? 2 : -1) / content.clientWidth;
-    if (gesture.page === 0 && delta > 0) prepareOrder();
+    if (gesture.page === 0 && delta > 0 && state.campus) prepareOrder();
     content.style.setProperty('--position', Math.max(0, Math.min(1, gesture.page + delta)));
   });
   content.addEventListener('pointerup', event => {
@@ -278,6 +314,7 @@ function initFoodPaging() {
   // Тачпад присылает серию событий с инерцией. Переключаемся один раз за жест.
   let distance = 0, lastWheel = 0;
   content.addEventListener('wheel', event => {
+    if (tabs.hidden) return;
     if (event.ctrlKey || Math.abs(event.deltaX) <= Math.abs(event.deltaY) * 1.5) return;
     if (event.cancelable) event.preventDefault();
     if (event.timeStamp - lastWheel > 180) distance = 0;
@@ -377,6 +414,8 @@ function renderPlaces() {
     }
   });
   $('forecastSide').hidden = !list.length;
+  const selected = list.find(c => c.id === state.focus);
+  if (selected) $('freeSeats').textContent = 'Свободных мест сейчас — ' + selected.free;
   if (state.focus && previous !== state.focus && isWide.matches) loadForecast();
 }
 
@@ -467,7 +506,7 @@ function renderStaff(selected = Number($('point').value)) {
   $('current').textContent = [`Занято ${c.occupied} из ${c.capacity}`, sourceName(c)].filter(Boolean).join(' · ');
   $('occupied').placeholder = c.occupied;
   $('capacity').placeholder = c.capacity;
-  $('stopStream').disabled = !c.stream_active;
+  $('stopStream').hidden = !c.stream_active;
   $('simulate').disabled = c.stream_active;
 }
 $('point').onchange = () => {
@@ -551,22 +590,54 @@ async function initFood() {
       setTimeout(loadCampuses, 5000);
     }
   }
+  const cameraButton = $('cameraTest');
+  const cameraError = $('cameraLoadError') || $('error');
+  $('reloadCamera')?.addEventListener('click', () => location.reload());
+  cameraButton.onclick = async () => {
+    cameraButton.disabled = true;
+    cameraError.hidden = true;
+    try {
+      const { openCameraTest } = await import('./camera-test.js?v=2');
+      openCameraTest();
+    } catch (error) {
+      if (cameraError.id === 'error') cameraError.textContent = 'Не удалось загрузить тест камеры. Обновите страницу.';
+      cameraError.hidden = false;
+      console.error('Ошибка загрузки теста камеры', error);
+    } finally {
+      cameraButton.disabled = false;
+    }
+  };
+  let cameraRetry;
   async function connectCamera() {
+    clearTimeout(cameraRetry);
     try {
       const health = await api('health');
-      if (health.camera_test_enabled) {
-        const {openCameraTest} = await import('./camera-test.js');
-        $('cameraTest').onclick = openCameraTest;
-        $('cameraTest').hidden = false;
+      state.account = health.order_guest;
+      state.testTools = health.test_tools_enabled === true;
+      $('simulate').hidden = !state.testTools;
+      if (location.hash === '#order' && state.campus) {
+        $('error').hidden = true;
+        prepareOrder();
       }
+      cameraButton.hidden = !health.camera_test_enabled;
+      if (cameraButton.hidden) cameraError.hidden = true;
     } catch {
-      setTimeout(connectCamera, 5000);
+      if (location.hash === '#order' && !state.account) {
+        $('error').textContent = 'Не удалось загрузить профиль. Повторяем подключение…';
+        $('error').hidden = false;
+      }
+      cameraRetry = setTimeout(connectCamera, 5000);
     }
   }
   connectCamera();
   await loadCampuses();
   setInterval(() => { if (!document.hidden) refresh(); }, 3000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      connectCamera();
+      refresh();
+    }
+  });
   window.addEventListener('pageshow', event => {
     if (event.persisted && state.campuses.length) restoreCampus();
   });

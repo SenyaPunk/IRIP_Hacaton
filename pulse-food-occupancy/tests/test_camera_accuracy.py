@@ -111,6 +111,34 @@ def test_boxes_belong_to_distinct_people(onnx_model, scene, variant):
     assert match_heads(result.boxes, heads) == result.count
 
 
+@pytest.mark.parametrize("edge", [800, 640])
+@pytest.mark.parametrize("scene", [*PEOPLE, "jackets_wide", "jacket_closeup"])
+def test_browser_live_frames(onnx_model, edge, scene):
+    with Image.open(FIXTURES / f"{scene}.jpg") as image:
+        jpeg = io.BytesIO()
+        smaller(image, edge, Image.Resampling.BILINEAR).save(jpeg, "JPEG", quality=80)
+    result = onnx_model.preview_camera_frame(jpeg.getvalue(), live=True)
+    heads = PEOPLE.get(scene, [])
+    assert result.count == match_heads(result.boxes, heads) == len(heads)
+
+
+@pytest.mark.parametrize("scene,edge,quality,live,crowded", [
+    ("cafeteria_8", 1280, 87, False, False),
+    ("canteen_8", 1280, 87, False, False),
+    ("cafeteria_8", 800, 80, True, False),
+    ("cafeteria_8", 960, 85, True, True),
+])
+def test_32_distant_people_with_no_duplicate_boxes(onnx_model, scene, edge, quality, live, crowded):
+    # Четыре копии синтетического зала. Личные фотографии в тестах не нужны.
+    with Image.open(FIXTURES / f"{scene}.jpg") as image:
+        hall = Image.fromarray(np.tile(np.asarray(image), (2, 2, 1)))
+    jpeg = io.BytesIO()
+    smaller(hall, edge, Image.Resampling.BILINEAR).save(jpeg, "JPEG", quality=quality)
+    heads = [((i + x) / 2, (j + y) / 2) for i in range(2) for j in range(2) for x, y in PEOPLE[scene]]
+    result = onnx_model.preview_camera_frame(jpeg.getvalue(), live=live, crowded=crowded)
+    assert result.count == match_heads(result.boxes, heads) == len(heads)
+
+
 def test_profile_uses_compact_crops_and_an_overview(monkeypatch):
     model = PeopleDetector()
     sizes = []
