@@ -35,7 +35,7 @@ def answer_question(db: Session, user_id: int, order_id: int, decision_id: int, 
         apply_outcome(db, order, answered, now)
         return 200, {"decision": decisions.decision_view(db, answered)}
     if current.status == "open" and now < current.expires_at:       # открыт и срок не вышел: версия другая
-        raise AppError("decision_outdated", "Вопрос изменился — посмотрите новый вариант",
+        raise AppError("decision_outdated", "Вопрос изменился - посмотрите новый вариант",
                        extra={"decision": decisions.decision_view(db, current)})
     defaulted = decisions.apply_default(db, decision_id, now)       # срок наступил, а воркер ещё не успел
     if defaulted is not None:

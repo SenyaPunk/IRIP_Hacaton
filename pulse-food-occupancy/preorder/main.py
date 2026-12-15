@@ -11,7 +11,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from preorder import clock
-from preorder.api import admin, board, demo, health, kitchen, me, occupancy, orders, payments, pickup, streams, student
+from preorder.api import (admin, assortment, board, demo, health, kitchen, me, occupancy, orders, payments, pickup,
+                          streams, student)
 from preorder.config import Settings, get_settings
 from preorder.db import make_engine, make_sessionmaker, psycopg_dsn
 from preorder.errors import install_error_handlers
@@ -24,11 +25,14 @@ LISTEN_WAIT_SECONDS = 5     # столько старт API ждёт LISTEN orde
 log = logging.getLogger("api")
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, *, allow_demo_clock: bool = True) -> FastAPI:
     settings = settings or get_settings()
     engine = make_engine(settings.database_url)
 
-    campus_clock = clock.Clock(clock.demo_state_loader(engine) if settings.demo_mode else lambda: None)
+    # Учебная оплата работает и с настоящими часами. В пилоте даже старая запись
+    # demo_clock не должна менять время обработки заказов и время на табло.
+    use_demo_clock = settings.demo_mode and allow_demo_clock
+    campus_clock = clock.Clock(clock.demo_state_loader(engine) if use_demo_clock else lambda: None)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -78,6 +82,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(streams.router)
     app.include_router(me.router)
     app.include_router(occupancy.router)
+    app.include_router(assortment.router)
     if settings.demo_mode:
         app.include_router(demo.router)
     return app

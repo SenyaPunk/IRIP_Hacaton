@@ -49,7 +49,7 @@ def update_cafe(cafe_id: str, body: CafeSettingsIn,
     if too_long:
         share = str(body.preorder_share).replace(".", ",")
         raise AppError("validation_error",
-                       f"При доле {share} лимит повара — {cap} мин в окне: "
+                       f"При доле {share} лимит повара - {cap} мин в окне: "
                        f"{', '.join(too_long)} не помещается в два окна кухни")
     now = clock.now()
     db.execute(text("UPDATE cafes SET preorder_share = :share WHERE id = :id"),

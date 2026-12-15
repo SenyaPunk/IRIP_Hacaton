@@ -55,6 +55,53 @@
 .os-numbers { display: flex; flex-wrap: wrap; gap: 18px 24px; font-size: clamp(32px, 5vw, 96px); line-height: 1.2; font-weight: 600 }
 .os-numbers > div { text-align: center }
 .os-numbers .hint { font-size: clamp(14px, 1.2vw, 22px); font-weight: 400; color: var(--muted) }
+/* Живое обновление и смена */
+.os-live { color: var(--green); font-size: 13px; font-weight: 500; white-space: nowrap }
+.os-shift { color: var(--muted); font-size: 13px; white-space: nowrap }
+.os-shift::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--green); vertical-align: 1px }
+/* Сканер QR камерой ноутбука */
+.os-camera { justify-self: start; margin-bottom: 12px }
+.os-scan { position: relative; overflow: hidden; border-radius: 8px; background: #000; aspect-ratio: 4 / 3 }
+.os-staff dialog .os-scan video { display: block; width: 100%; height: 100%; max-height: none; object-fit: cover; border-radius: 0 }
+.os-staff video.os-mirror { transform: scaleX(-1) }
+.os-scan-frame { position: absolute; inset: 18% 26%; border: 2px solid #ffffffd9; border-radius: 14px; box-shadow: 0 0 0 100vmax #0000005c; pointer-events: none }
+/* Меню точки: ассортимент, стоп-лист, квоты */
+.os-menu-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 24px; flex-wrap: wrap; margin-bottom: 4px }
+.os-menu-head h2 { font-size: 18px; line-height: 26px; font-weight: 600 }
+.os-menu-head .hint { margin-top: 2px }
+.os-dish { flex-wrap: nowrap; align-items: flex-start }
+.os-dish-text { flex: 1; display: grid; gap: 2px; font-size: 14px }
+.os-dish-text .os-price { color: var(--gray); font-weight: 400 }
+.os-dish-text .hint { margin: 0 }
+.os-dish-text > span { font-size: 13px; font-weight: 500 }
+.os-dish .os-actions { justify-content: flex-end; max-width: 52% }
+.os-row:has(> div > .os-thumb) > div:first-child { display: flex; gap: 12px; align-items: center }
+.os-thumb { flex: none; display: block; width: 56px }
+.os-thumb .fm-photo { display: block; width: 100%; border-radius: 8px }
+.os-thumb .fm-photo-none { display: grid }
+.os-staff .os-thumb:empty { aspect-ratio: 1; border-radius: 8px; background: var(--surface); border: 1px dashed var(--border) }
+.os-staff dialog:has(.os-form-grid) { width: min(640px, calc(100% - 32px)) }
+.os-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px }
+.os-form-grid > * { min-width: 0 }
+.os-form-grid .hint { grid-column: 1 / -1; margin: 0 }
+.os-wide { grid-column: 1 / -1 }
+.os-staff fieldset { border: 0; padding: 0; margin: 0; min-width: 0 }
+.os-staff legend { padding: 0; margin-bottom: 6px }
+.os-staff .os-check { display: flex; align-items: center; gap: 8px; min-height: 30px; cursor: pointer }
+.os-staff .os-check input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--primary); cursor: pointer }
+.os-kind { display: flex; flex-wrap: wrap; gap: 0 20px }
+.os-kind legend { width: 100% }
+.os-checks { display: flex; flex-wrap: wrap; gap: 2px 18px }
+.os-halal { align-self: end }
+.os-form-grid [data-cook][hidden] { display: none }
+.os-photo-pick { display: flex; align-items: center; gap: 12px }
+.os-staff .os-photo-pick input[type=file] { flex: 1; min-width: 0; padding: 0; border: 0; background: none; font-size: 13px; color: var(--muted) }
+.os-photo-pick input[type=file]::file-selector-button { margin-right: 10px; padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font: inherit; cursor: pointer }
+.os-photo-field { gap: 8px }
+/* Табло: предпросмотр в панели, само табло - в отдельном окне */
+.os-board header .os-actions { margin-left: auto }
+.os-board-preview { margin-top: 8px; padding: 0 16px 16px; border: 1px solid var(--line); border-radius: 10px }
+.os-board-preview .os-numbers { font-size: clamp(26px, 3vw, 44px) }
 @media (hover: hover) {
   .os-tab:hover { color: white }
 }
@@ -64,6 +111,10 @@
   .os-tabs { column-gap: 16px }
 }
 @media (max-width: 650px) {
+  .os-form-grid { grid-template-columns: minmax(0, 1fr) }
+  .os-dish { flex-wrap: wrap }
+  .os-dish .os-actions { max-width: none; width: 100%; justify-content: flex-start; padding-left: 68px }
+  .os-camera { width: 100% }
   .os-controls { gap: 8px; margin-top: 14px }
   .os-controls select { flex-basis: 100% }
   .os-controls .os-time { margin: 0 auto 0 0 }

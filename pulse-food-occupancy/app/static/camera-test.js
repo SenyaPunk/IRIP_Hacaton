@@ -215,7 +215,7 @@ function stop(message = 'Камера выключена') {
   still.width = still.height = 1;
   video.hidden = still.hidden = flip.hidden = true;
   overlay.clear();
-  count.textContent = '—';
+  count.textContent = '-';
   status.textContent = message;
   toggle.textContent = 'Запустить';
 }

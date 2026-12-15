@@ -123,7 +123,7 @@ def get_breaks(user: TokenUser = Depends(token_user), db: Session = Depends(get_
         ends = datetime.combine(today, after.starts_at, tzinfo=MSK)
         breaks.append({"after_pair": before.pair, "starts_at": starts.isoformat(), "ends_at": ends.isoformat(),
                        "minutes": int((ends - starts).total_seconds() // 60),
-                       "label": f"Перемена {starts:%H:%M}–{ends:%H:%M}"})
+                       "label": f"Перемена {starts:%H:%M}-{ends:%H:%M}"})
     return {"breaks": breaks} | timer_fields()
 
 

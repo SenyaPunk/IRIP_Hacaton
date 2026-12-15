@@ -20,6 +20,7 @@
 import base64
 import hashlib
 import json
+import secrets
 from dataclasses import dataclass
 from typing import Any
 
@@ -91,14 +92,18 @@ class Idempotent:
         return JSONResponse(body, status_code=status_code)
 
 
-def begin(db: Session, request: Request, user_id: int, payload: Any) -> Idempotent:
+def begin(db: Session, request: Request, user_id: int, payload: Any, *, keep_response: bool = False) -> Idempotent:
     """Занять ключ из заголовка Idempotency-Key или вернуть сохранённый ответ. Без заголовка — обычный запрос."""
     code_secret = request.app.state.settings.code_secret
     key = request.headers.get("Idempotency-Key")
+    if key is None and keep_response:
+        # Даже без клиентского ключа сохраняем код в зашифрованном ответе оформления.
+        # У каждого такого запроса свой ключ, как и прежде, он создаёт отдельный заказ.
+        key = secrets.token_hex(32)
     if key is None:
         return Idempotent(db, user_id, None, code_secret)
     if not 0 < len(key) <= MAX_KEY_LENGTH:
-        raise AppError("validation_error", f"Idempotency-Key — от 1 до {MAX_KEY_LENGTH} символов")
+        raise AppError("validation_error", f"Idempotency-Key - от 1 до {MAX_KEY_LENGTH} символов")
 
     fingerprint = request_hash(request.method, request.url.path, payload)
     claimed = db.execute(
@@ -136,7 +141,7 @@ def saved_response(db: Session, request: Request, user_id: int, payload: Any) ->
     if key is None:
         return None
     if not 0 < len(key) <= MAX_KEY_LENGTH:
-        raise AppError("validation_error", f"Idempotency-Key — от 1 до {MAX_KEY_LENGTH} символов")
+        raise AppError("validation_error", f"Idempotency-Key - от 1 до {MAX_KEY_LENGTH} символов")
     saved = db.execute(
         text("SELECT request_hash, response FROM idempotency_keys WHERE user_id = :user_id AND key = :key"),
         {"user_id": user_id, "key": key},

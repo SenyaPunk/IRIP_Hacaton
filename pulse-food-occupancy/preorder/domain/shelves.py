@@ -12,7 +12,7 @@ from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
 
 from preorder.clock import MSK
-from preorder.domain.cafes import floor_label
+from preorder.domain.cafes import floor_label, pickup_floor
 from preorder.domain.events import add_push, log_action, notify_screens, write_event
 from preorder.domain.locks import lock_cafe, try_lock_order
 from preorder.domain.orders import clear_halal_marks, revoke_pickup_token
@@ -52,7 +52,8 @@ def order_place(db: Session, order_id: int):
     """Заказ с интервалом, этажом, стойкой и сроком хранения кафе — для текстов и проверок."""
     return db.execute(
         text("""
-            SELECT o.*, s.starts_at AS pickup_from, s.ends_at AS pickup_to, c.floor, c.counter_label, c.hold_min
+            SELECT o.*, s.starts_at AS pickup_from, s.ends_at AS pickup_to, c.point_id, c.floor, c.counter_label,
+                   c.hold_min
               FROM orders o JOIN pickup_slots s ON s.id = o.pickup_slot_id JOIN cafes c ON c.id = o.cafe_id
              WHERE o.id = :id
         """),
@@ -116,7 +117,7 @@ def ready(db: Session, order, actor: str, now: datetime):
     asking = db.execute(text("SELECT EXISTS (SELECT 1 FROM order_decisions WHERE order_id = :id AND status = 'open')"),
                         {"id": order.id}).scalar_one()
     if asking:
-        raise AppError("invalid_transition", "Ждём ответа студента о составе — «Готово» после ответа")
+        raise AppError("invalid_transition", "Ждём ответа студента о составе - «Готово» после ответа")
     if not order.dine_in and order.shelf_code is None:
         raise AppError("invalid_transition", "Ячейка ещё не назначена: поставьте пакет, когда карточка покажет ячейку")
     place = order_place(db, order.id)
@@ -131,7 +132,7 @@ def ready(db: Session, order, actor: str, now: datetime):
     ).one()
     title, body = f"Заказ № {place.number} готов", ready_body(place)
     write_event(db, done, "cooking", "ready", actor, now, push=None)
-    add_push(db, done, f"{title}. {body}", now, title=title, body=body, url=f"/food/orders/{order.id}",
+    add_push(db, done, f"{title}. {body}", now, title=title, body=body, url="/services/food#order",
              tag=f"order-{order.id}-ready", expires_at=hold_until.isoformat())
     until = invite_early_if_space(db, order_place(db, order.id), now)
     if until is not None:
@@ -140,9 +141,8 @@ def ready(db: Session, order, actor: str, now: datetime):
 
 
 def ready_body(place) -> str:
-    """«Время выдачи — 12:30–12:35, этаж −1, стойка Б» (раздел 11)."""
-    return (f"Время выдачи — {hhmm(place.pickup_from)}–{hhmm(place.pickup_to)}, "
-            f"этаж {floor_label(place.floor)}, стойка {place.counter_label}")
+    floor = pickup_floor(place.point_id, place.floor, place.counter_label)
+    return f"Время выдачи - {hhmm(place.pickup_from)}-{hhmm(place.pickup_to)}, этаж {floor}"
 
 
 def unready(db: Session, order, actor: str, now: datetime, by_admin: bool = False):
@@ -150,7 +150,7 @@ def unready(db: Session, order, actor: str, now: datetime, by_admin: bool = Fals
     if order.status != "ready":
         raise AppError("invalid_transition", "Отменить «Готово» можно только у готового и ещё не выданного заказа")
     if not by_admin and now > order.ready_at + UNREADY_BY_COOK:
-        raise AppError("invalid_transition", "Прошло больше 2 минут — отменить «Готово» может администратор кафе")
+        raise AppError("invalid_transition", "Прошло больше 2 минут - отменить «Готово» может администратор кафе")
     place = order_place(db, order.id)
     back = db.execute(
         text("""
@@ -167,7 +167,7 @@ def unready(db: Session, order, actor: str, now: datetime, by_admin: bool = Fals
     write_event(db, back, "ready", "cooking", actor, now)
     title = f"Заказ № {place.number} ещё готовится"
     add_push(db, back, title, now, title=title, body="Пришлём уведомление, когда он будет готов",
-             url=f"/food/orders/{order.id}", tag=f"order-{order.id}-ready", close_tags=[f"order-{order.id}-invite"])
+             url="/services/food#order", tag=f"order-{order.id}-ready", close_tags=[f"order-{order.id}-invite"])
     return back
 
 
@@ -192,7 +192,7 @@ def change_shelf(db: Session, order, code: str, actor: str, now: datetime) -> st
             {"cafe_id": order.cafe_id, "code": order.shelf_code, "order_id": order.id},
         )
     db.execute(text("UPDATE orders SET shelf_code = :code WHERE id = :id"), {"code": code, "id": order.id})
-    log_action(db, order, f"shelf:{order.shelf_code or '—'}→{code}", actor, now)
+    log_action(db, order, f"shelf:{order.shelf_code or '-'}→{code}", actor, now)
     notify_screens(db, order, order.status)
     return code
 
@@ -244,9 +244,9 @@ def invite_early_if_space(db: Session, place, now: datetime) -> datetime | None:
 
 def add_invite_push(db: Session, place, until: datetime, now: datetime) -> None:
     """«Можно забрать до 12:25. Ваше время 12:40–12:45 сохраняется» — отдельное сообщение со своим сроком."""
-    yours = f"Ваше время {hhmm(place.pickup_from)}–{hhmm(place.pickup_to)} сохраняется"
+    yours = f"Ваше время {hhmm(place.pickup_from)}-{hhmm(place.pickup_to)} сохраняется"
     add_push(db, place, f"Можно забрать до {hhmm(until)}. {yours}", now, title="Можно забрать раньше",
-             body=f"Заказ № {place.number} — до {hhmm(until)}. {yours}", url=f"/food/orders/{place.id}",
+             body=f"Заказ № {place.number} - до {hhmm(until)}. {yours}", url="/services/food#order",
              tag=f"order-{place.id}-invite", expires_at=until.isoformat())
 
 
@@ -296,9 +296,9 @@ def board_view(db: Session, cafe_id: str, now: datetime) -> dict:
         else:
             label = f"к {hhmm(row.starts_at)}" if row.status == "ready" else None
             preparing.append({"number": row.number, "label": label})
-    cafe = db.execute(text("SELECT floor, counter_label FROM cafes WHERE id = :id"), {"id": cafe_id}).one()
-    return {"cafe_id": cafe_id, "floor": cafe.floor, "counter": cafe.counter_label,     # заголовок «Этаж −1 · стойка Б»
-            "preparing": preparing, "ready": callable_}
+    cafe = db.execute(text("SELECT floor, counter_label, name FROM cafes WHERE id = :id"), {"id": cafe_id}).one()
+    return {"cafe_id": cafe_id, "floor": cafe.floor, "counter": cafe.counter_label,
+            "name": cafe.name, "preparing": preparing, "ready": callable_}
 
 
 # --- «Не забран» и напоминание ---------------------------------------------------------------------------------------

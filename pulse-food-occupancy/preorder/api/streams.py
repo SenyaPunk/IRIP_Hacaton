@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from preorder import clock
+from preorder.api.student import timer_fields
 from preorder.auth import TokenUser, require_role, token_user
 from preorder.domain.shelves import board_view
 from preorder.errors import AppError
@@ -91,7 +92,8 @@ async def load_stream(request: Request,
 
 def board_snapshot(engine, cafe_id: str) -> dict:
     with Session(engine) as db:
-        return board_view(db, cafe_id, clock.now())
+        # После сна устройства или переподключения табло заново синхронизирует часы.
+        return board_view(db, cafe_id, clock.now()) | timer_fields()
 
 
 class BoardSnapshots:

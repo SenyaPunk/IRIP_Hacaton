@@ -66,6 +66,7 @@ class OrderRequest:
     cafe_id: str
     pickup_from: datetime
     shown_total_rub: int
+    point: str | None = None            # точка питания из корзины: новый вариант при 409 — из неё же
 
 
 class Taken(Exception):
@@ -104,6 +105,8 @@ def check_cafe(db: Session, req: OrderRequest, student: Student, now: datetime):
     cafe = next((c for c in cafes if c.id == req.cafe_id), None)
     if cafe is None:
         raise AppError("not_found", "Такого кафе нет")
+    if req.point is not None and cafe.point != req.point:
+        raise AppError("validation_error", "Это кафе относится к другой точке питания")
     if student.floor1_only and cafe.floor != 1:
         raise AppError("validation_error", "Вам доступен только 1-й этаж")
     if not cafe.open:
@@ -270,7 +273,7 @@ def create_order(db: Session, code_secret: str, student: Student, req: OrderRequ
     cafe, offers = check_cafe(db, req, student, now)
     total = total_rub(cafe.id, req.items, offers)
     if total != req.shown_total_rub:   # цена изменилась, пока студент смотрел вариант
-        raise AppError("price_changed", "Цена изменилась — проверьте сумму", extra={"total_rub": total})
+        raise AppError("price_changed", "Цена изменилась - проверьте сумму", extra={"total_rub": total})
     slot_cafe = load_cafe(db, cafe.id, now)
     T = check_pickup(req, slot_cafe, now)
     lock_cafe(db, cafe.id)             # планы одного кафе меняются строго по очереди (раздел 4)
@@ -306,6 +309,7 @@ def create_order(db: Session, code_secret: str, student: Student, req: OrderRequ
         "number": order.number,
         "status": order.status,
         "cafe_id": cafe.id, "floor": cafe.floor, "counter": cafe.counter,
+        "cafe_name": db.execute(text("SELECT name FROM cafes WHERE id = :id"), {"id": cafe.id}).scalar(),
         "pickup_from": T.isoformat(),
         "pickup_to": (T + timedelta(minutes=SLOT)).isoformat(),
         "total_rub": total,
@@ -319,7 +323,7 @@ def create_order(db: Session, code_secret: str, student: Student, req: OrderRequ
 def new_option(db: Session, req: OrderRequest, student: Student, now: datetime) -> dict | None:
     """Новый вариант для ответа 409 slot_full: та же корзина и режим, состояние — после чужого заказа."""
     options, _ = choose_option(db, req.items, student, req.mode, req.wanted, now, req.allow_earlier, req.dine_in,
-                               req.exclude_allergens)
+                               req.exclude_allergens, point=req.point)
     if not options:
         return None
     cafe, option = options[0]
@@ -330,7 +334,8 @@ def order_view(db: Session, order_id: int, user_id: int) -> dict:
     """Заказ для «Мой заказ»: без QR-токена — он есть только в ответе на оформление."""
     order = db.execute(
         text("""
-            SELECT o.id, o.order_date, o.number, o.status, o.cafe_id, c.floor, c.counter_label, o.mode, o.dine_in,
+            SELECT o.id, o.order_date, o.number, o.status, o.cafe_id, c.floor, c.counter_label, c.name AS cafe_name,
+                   o.mode, o.dine_in,
                    o.total_rub, o.reserve_until, o.shelf_code, o.bags, o.ticket_version, o.cancel_until,
                    s.starts_at, s.ends_at
               FROM orders o
@@ -355,7 +360,7 @@ def order_view(db: Session, order_id: int, user_id: int) -> dict:
         "order_date": order.order_date.isoformat(),
         "number": order.number,
         "status": order.status,
-        "cafe_id": order.cafe_id, "floor": order.floor, "counter": order.counter_label,
+        "cafe_id": order.cafe_id, "floor": order.floor, "counter": order.counter_label, "cafe_name": order.cafe_name,
         "mode": order.mode,
         "dine": "dine_in" if order.dine_in else "takeaway",
         "pickup_from": order.starts_at.isoformat(),
@@ -524,7 +529,8 @@ def orders_list(db: Session, user_id: int) -> list[dict]:
     """«Мои заказы»: активные сверху, затем прошлые (последние 50). Состав — для «Повторить», чеки — для «Чеки»."""
     rows = db.execute(
         text("""
-            SELECT o.id, o.order_date, o.number, o.status, o.cafe_id, c.floor, c.counter_label, o.dine_in, o.mode,
+            SELECT o.id, o.order_date, o.number, o.status, o.cafe_id, c.floor, c.counter_label, c.name AS cafe_name,
+                   o.dine_in, o.mode,
                    o.total_rub, o.reserve_until, o.shelf_code, o.ticket_version, s.starts_at, s.ends_at,
                    EXISTS (SELECT 1 FROM order_decisions d WHERE d.order_id = o.id AND d.status = 'open') AS asking,
                    EXISTS (SELECT 1 FROM payments p WHERE p.order_id = o.id AND p.status = 'pending') AS paying
@@ -550,7 +556,7 @@ def orders_list(db: Session, user_id: int) -> list[dict]:
         "number": r.number,
         "status": r.status,
         "active": r.status not in FINISHED,
-        "cafe_id": r.cafe_id, "floor": r.floor, "counter": r.counter_label,
+        "cafe_id": r.cafe_id, "floor": r.floor, "counter": r.counter_label, "cafe_name": r.cafe_name,
         "dine": "dine_in" if r.dine_in else "takeaway",
         "mode": r.mode,
         "pickup_from": r.starts_at.isoformat(),

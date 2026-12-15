@@ -12,8 +12,7 @@ from datetime import date
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from preorder.demo.clock import ensure_business_hours, reset_demo_clock
-from preorder.clock import MSK, real_now
+from preorder.demo.clock import reset_demo_clock
 from preorder.domain.days import prepare_days
 from preorder.domain.locks import lock_cafe
 from preorder.seed import ACCOUNTS, RUSH_FLOOR1_ONLY, RUSH_STUDENTS
@@ -52,4 +51,3 @@ def reset_demo(db: Session, today: date) -> None:
                {"day": today, "n": FIRST_NUMBER})
     prepare_days(db, today)                         # окна кухни и интервалы выдачи на сегодня и завтра
     reset_demo_clock(db)                            # NOTIFY demo_clock: API, воркер и экраны перечитают часы
-    ensure_business_hours(db, real_now().astimezone(MSK))

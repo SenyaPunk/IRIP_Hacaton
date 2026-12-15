@@ -1,14 +1,18 @@
 """Переносимость и изоляция при встраивании в общий сервис без подключения к СУБД."""
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, time, timedelta
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from fastapi import FastAPI
 
 from preorder import clock
-from preorder.demo.clock import ensure_business_hours
+from preorder.domain.cafes import next_opening
+from preorder.domain.pickup import check_issuable
+from preorder.domain.shelves import ready_body
+from preorder.errors import AppError
 from preorder.integration import _settings
 from preorder.main import create_app
 from preorder.seed import CAMPUS_CANTEENS, campus_menu
@@ -38,6 +42,23 @@ def test_service_menu_only_routes_to_existing_counters():
     assert "pizza" in by_campus["v78"] and "pizza" not in by_campus["s20"]
     assert "coffee" in by_campus["s20"] and "apple-puff" in by_campus["mp1"]
     assert "plov" not in by_campus["mp1"]
+
+
+@pytest.mark.parametrize("point_id, floor, letter, location", [
+    ("unik", 1, "А", "1"),
+    ("unik", -1, "Б", "-1"),
+    ("panda", 1, "В", "1, стойка В"),
+    ("s20", -1, "Б", "-1, стойка Б"),
+])
+def test_pickup_location_in_notification_and_scan(point_id, floor, letter, location):
+    start = datetime(2026, 12, 16, 12, 30, tzinfo=clock.MSK)
+    order = SimpleNamespace(cafe_id="source", point_id=point_id, floor=floor, counter_label=letter,
+                            pickup_from=start, pickup_to=start + timedelta(minutes=5))
+    assert ready_body(order) == f"Время выдачи - 12:30-12:35, этаж {location}"
+    with pytest.raises(AppError) as error:
+        check_issuable(order, None, "different")
+    assert error.value.code == "wrong_cafe"
+    assert error.value.message == f"Заказ ждёт на этаже {location}"
 
 
 def test_overlapping_requests_use_clocks_of_own_campus(tmp_path, monkeypatch):
@@ -73,17 +94,24 @@ def test_overlapping_requests_use_clocks_of_own_campus(tmp_path, monkeypatch):
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("hour,has_orders,day", [(2, False, 14), (22, True, 15), (22, False, 14)])
-def test_after_hours_demo_does_not_rewind_existing_orders(monkeypatch, hour, has_orders, day):
-    now = datetime(2026, 12, 14, hour, tzinfo=clock.MSK)
-    anchors = []
-    monkeypatch.setattr("preorder.demo.clock.set_demo_clock", lambda db, at, speed: anchors.append((at, speed)))
+def test_pilot_clock_ignores_saved_demo_time(tmp_path, monkeypatch):
+    def unexpected_demo_loader(engine):
+        pytest.fail("Запуск пилота не должен читать часы демо")
 
-    class FakeSession:
-        def scalar(self, query):
-            return has_orders
+    monkeypatch.setattr(clock, "demo_state_loader", unexpected_demo_loader)
+    service = create_app(_settings(DSN, tmp_path, "v78"), allow_demo_clock=False)
+    before = clock.real_now()
+    moment = service.state.clock.now()
+    assert before <= moment <= clock.real_now()
+    assert moment.utcoffset() == timedelta(hours=3)
+    assert service.state.clock.speed() == 1
 
-    assert ensure_business_hours(FakeSession(), now).day == day
-    assert anchors == [(datetime(2026, 12, day, 11, 30, tzinfo=clock.MSK), 1)]
-    assert ensure_business_hours(FakeSession(), now.replace(hour=10)) == now.date()
-    assert len(anchors) == 1
+
+@pytest.mark.parametrize("moment,weekday,day", [
+    ("2026-12-13T21:05:00+00:00", 1, 14),  # в Москве уже понедельник
+    ("2026-12-14T08:00:00+03:00", 1, 21),  # следующее открытие в тот же день недели
+    ("2026-12-18T21:00:00+03:00", 1, 21),  # после закрытия в пятницу
+])
+def test_next_opening_uses_moscow_weekday(moment, weekday, day):
+    start = next_opening(datetime.fromisoformat(moment), weekday, time(8))
+    assert start == datetime(2026, 12, day, 8, tzinfo=clock.MSK)

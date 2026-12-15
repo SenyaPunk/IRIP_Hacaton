@@ -73,7 +73,7 @@ class CafeModel:
 def break_cafes(lane_cap: int = 4, shelf_cells: int = 30, quota: int | None = None) -> list[CafeModel]:
     """Два кафе тестовых данных: этаж 1 — два повара, этаж −1 — три."""
     return [CafeModel("этаж 1", 2, lane_cap, quota, shelf_cells=shelf_cells),
-            CafeModel("этаж −1", 3, lane_cap, quota, shelf_cells=shelf_cells)]
+            CafeModel("этаж -1", 3, lane_cap, quota, shelf_cells=shelf_cells)]
 
 
 def simulate(dishes: list[Dish], now: int, cafes: list[CafeModel]) -> list[CafeModel]:
@@ -113,8 +113,8 @@ def scenarios() -> list[tuple[str, list[CafeModel]]]:
 
 
 def main() -> None:
-    print("Ёмкость большой перемены 12:10–12:40: шесть интервалов выдачи 12:10–12:35, кухня в начале пуста")
-    print(f"{'Сценарий':<58} {'Заказов':>7} {'этаж 1':>7} {'этаж −1':>8} {'ячейка в 6 интервалах':>22}")
+    print("Ёмкость большой перемены 12:10-12:40: шесть интервалов выдачи 12:10-12:35, кухня в начале пуста")
+    print(f"{'Сценарий':<58} {'Заказов':>7} {'этаж 1':>7} {'этаж -1':>8} {'ячейка в 6 интервалах':>22}")
     for name, cafes in scenarios():
         total = sum(cafe.orders for cafe in cafes)
         six = sum(cafe.six_slots for cafe in cafes)

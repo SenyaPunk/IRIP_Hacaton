@@ -27,8 +27,10 @@ def fits_two_windows(work_min: int, cap: int) -> bool:
 def menu_rows(db: Session, today):
     return db.execute(
         text("""
-            SELECT m.cafe_id, c.floor, c.preorder_share, c.queue_busy,
-                   m.dish_id, d.name, d.description, d.photo_url,
+            SELECT m.cafe_id, c.floor, c.preorder_share, c.queue_busy, coalesce(c.point_id, c.id) AS point_id,
+                   m.dish_id, d.name, d.description, d.photo_url, d.category,
+                   (SELECT extract(epoch FROM p.updated_at)::bigint FROM dish_photos p WHERE p.dish_id = d.id)
+                     AS photo_version,
                    m.price_rub, m.allergens, m.item_kind, m.work_min, m.available, m.daily_quota,
                    CASE WHEN m.quota_date = :today THEN m.sold + m.reserved ELSE 0 END AS taken,
                    m.halal_confirmed_at IS NOT NULL AS halal
@@ -55,6 +57,7 @@ def offer_view(row) -> dict | None:
         reason = BUSY_QUEUE
     return {
         "cafe_id": row.cafe_id,
+        "point_id": row.point_id,
         "floor": row.floor,
         "price_rub": row.price_rub,
         "allergens": list(row.allergens),
@@ -63,6 +66,11 @@ def offer_view(row) -> dict | None:
         "reason": reason,
         "left": left,
     }
+
+
+def photo_path(dish_id: str, version: int | None) -> str | None:
+    """Фото, загруженное администратором: путь внутри API корпуса, версия сбрасывает кэш браузера."""
+    return None if version is None else f"/dishes/{dish_id}/photo?v={version}"
 
 
 def where_label(floors: list[int]) -> str:
@@ -82,7 +90,8 @@ def menu_view(db: Session, now: datetime, cafe_id: str | None = None, halal_only
             continue
         dishes.setdefault(row.dish_id, {
             "dish_id": row.dish_id, "name": row.name, "description": row.description,
-            "photo_url": row.photo_url, "item_kind": row.item_kind,
+            "photo_url": photo_path(row.dish_id, row.photo_version) or row.photo_url,
+            "item_kind": row.item_kind, "category": row.category,
         })
         offers[row.dish_id].append(offer)
 

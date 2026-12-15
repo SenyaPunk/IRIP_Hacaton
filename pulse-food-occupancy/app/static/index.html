@@ -4,14 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#141414">
-  <title>Сервисы · Пульс РТУ МИРЭА</title>
+  <title>Сервисы / Пульс РТУ МИРЭА</title>
   <link rel="icon" href="/static/assets/mirea.png">
   <link rel="preload" href="/static/assets/onest.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/static/pulse.css?v=6">
-  <link rel="stylesheet" href="/static/food-order.css">
-  <link rel="stylesheet" href="/static/order-ticket.css">
-  <link rel="stylesheet" href="/static/order-staff.css">
-  <script type="module" src="/static/pulse.js?v=6"></script>
+  <link rel="stylesheet" href="/static/pulse.css?v=8">
+  <link rel="stylesheet" href="/static/food-order.css?v=4">
+  <link rel="stylesheet" href="/static/order-ticket.css?v=3">
+  <link rel="stylesheet" href="/static/order-staff.css?v=2">
+  <script type="module" src="/static/pulse.js?v=11"></script>
 </head>
 <body>
   <header class="shell">
@@ -129,6 +129,21 @@
         <div class="inline"><input type="number" id="capacity" min="1" max="2000" required><button class="btn">Изменить</button></div>
       </form>
     </div>
+    <section id="operatorClock" hidden aria-labelledby="orderClockTitle">
+      <h3 class="divider" id="orderClockTitle">Время заказов</h3>
+      <form id="clockForm">
+        <div class="clockRow">
+          <label for="orderTime">Тестовое время</label>
+          <span id="clockStatus"></span>
+        </div>
+        <div class="clockRow clockControls">
+          <input type="time" id="orderTime" step="60" required value="12:00" aria-describedby="clockHint">
+          <button type="submit" class="btn primary">Установить</button>
+          <button type="button" class="link" id="restoreTime" hidden>Вернуть МСК</button>
+        </div>
+        <p class="hint" id="clockHint" role="status"></p>
+      </form>
+    </section>
     <h3 class="divider">Источник данных</h3>
     <p class="hint">Поток меняет число занятых мест каждые 3 секунды.</p>
     <div class="inline">
@@ -164,7 +179,7 @@
       <svg id="cameraBoxes" aria-hidden="true"></svg>
     </div>
     <div class="cameraResult">
-      <strong>Людей в кадре</strong><output id="cameraCount">—</output>
+      <strong>Людей в кадре</strong><output id="cameraCount">-</output>
     </div>
     <p id="cameraStatus" role="status"></p>
     <div class="cameraActions">

@@ -1,11 +1,12 @@
+import re
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import time
 from pathlib import Path
 from typing import Literal, Optional
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import UploadFile as FormFile
 
@@ -25,6 +26,7 @@ from app.database import (
 )
 from app.forecast import build_forecast
 from app.order_service import Orders, order_enabled
+from app.time_utils import moscow_now
 from app.models import (
     CameraTestOut,
     CampusOut,
@@ -36,6 +38,7 @@ from app.models import (
     LoginRequest,
     LoginResponse,
     ManualCountRequest,
+    OperatorClockRequest,
     StreamStartRequest,
     UserInfo,
 )
@@ -60,7 +63,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(
-    title="Пульс · Питание — Мониторинг загруженности столовых",
+    title="Пульс / Питание - Мониторинг загруженности столовых",
     description=(
         "Сервис учёта занятых и свободных мест по камерам/тестовому видео и прогноза «Когда людно». "
         "Команда «Династия», Кубок ИРИП (РТУ МИРЭА)."
@@ -87,18 +90,50 @@ def serve_index(request: Request):
     return response
 
 
+@app.get("/sw.js", include_in_schema=False)
+def service_worker():
+    """Service Worker уведомлений о заказе. Лежит в корне, чтобы охватывать страницу «Питания»; запросы не перехватывает."""
+    return FileResponse(str(STATIC_DIR / "push-sw.js"), media_type="text/javascript",
+                        headers={"Cache-Control": "no-cache"})
+
+
+BOARD_ID = re.compile(r"[a-z0-9-]{1,32}")
+
+
+@app.get("/board/{campus_id}/{cafe_id}", include_in_schema=False)
+def serve_board(campus_id: str, cafe_id: str):
+    """Табло «Готовится | Готово к выдаче» для отдельного окна или телевизора у стойки. Вход не нужен."""
+    if not BOARD_ID.fullmatch(cafe_id) or not order_enabled(campus_id):
+        raise HTTPException(status_code=404, detail="Табло не найдено")
+    return FileResponse(str(STATIC_DIR / "board.html"), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/board/{cafe_id}", include_in_schema=False)
+def legacy_board(cafe_id: str):
+    """Прежние адреса /board/floor-1 и /board/floor-minus-1 ведут на табло В-78."""
+    if not BOARD_ID.fullmatch(cafe_id):
+        raise HTTPException(status_code=404, detail="Табло не найдено")
+    return RedirectResponse(f"/board/v78/{cafe_id}", status_code=307)
+
+
 def _camera_test_allowed(request: Request) -> bool:
     return config.CAMERA_TEST_ENABLED and is_local_request(request)
+
+
+def _operator_clock_allowed(request: Request) -> bool:
+    return config.FOOD_OPERATOR_CLOCK and is_local_request(request)
 
 
 @app.get("/api/health")
 def health(request: Request, response: Response):
     return {
         "status": "ok",
+        "server_now": moscow_now().isoformat(),
         "detector": detector.backend_name,
         "active_streams": sorted(stream_manager.active_ids()),
         "privacy": PRIVACY_NOTE,
         "camera_test_enabled": _camera_test_allowed(request),
+        "operator_clock_enabled": _operator_clock_allowed(request),
         "test_tools_enabled": test_tools_allowed(request),
         "order_guest": order_guest(request, response),
     }
@@ -187,14 +222,53 @@ def api_forecast(
     canteen_id: int,
     day_of_week: Optional[int] = Query(default=None, ge=0, le=6, description="0=Пн .. 6=Вс"),
 ):
-    dow = datetime.now().weekday() if day_of_week is None else day_of_week
-    result = build_forecast(canteen_id, dow)
+    result = build_forecast(canteen_id, day_of_week)
     if result is None:
         raise HTTPException(status_code=404, detail="Точка питания не найдена")
     return result
 
 
 # ============================ ВТОРАЯ РОЛЬ: ОПЕРАТОР (STAFF) ============================
+
+async def _clock_service(campus_id: str, request: Request, response: Response, _: dict = Depends(require_staff)):
+    if not _operator_clock_allowed(request) or not order_enabled(campus_id):
+        raise HTTPException(status_code=404, detail="Настройка времени недоступна")
+    response.headers["Cache-Control"] = "private, no-store"
+    return (await orders.get(campus_id)).state
+
+
+def _clock_info(service):
+    return {
+        "real_now": moscow_now(),
+        "server_now": service.clock.now(),
+        "clock_speed": service.clock.speed(),
+        "temporary_until": service.clock.temporary_until(),
+    }
+
+
+@app.get("/api/operator/clock/{campus_id}")
+async def operator_clock(service=Depends(_clock_service)):
+    return await run_in_threadpool(_clock_info, service)
+
+
+@app.post("/api/operator/clock/{campus_id}")
+async def change_operator_clock(payload: OperatorClockRequest, service=Depends(_clock_service)):
+    from preorder import clock
+
+    if config.FOOD_TEST_TOOLS:
+        # Ранее запущенный ускоренный сценарий не должен возобновиться после часа теста.
+        from preorder.demo.clock import reset_demo_clock
+
+        def clear_demo():
+            with service.sessionmaker.begin() as db:
+                reset_demo_clock(db)
+
+        await run_in_threadpool(clear_demo)
+    service.clock.set_temporary(time.fromisoformat(payload.time) if payload.time else None)
+    with clock.use(service.clock):
+        await service.hub.publish_clock()
+    return await run_in_threadpool(_clock_info, service)
+
 
 @app.post("/api/canteens", response_model=CanteenOut, status_code=status.HTTP_201_CREATED)
 def api_create_canteen(payload: CanteenCreateRequest, _: dict = Depends(require_staff)):

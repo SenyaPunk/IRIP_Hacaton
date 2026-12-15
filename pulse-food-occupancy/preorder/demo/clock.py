@@ -4,28 +4,12 @@
 процесса API и воркер перечитывают часы сразу после фиксации транзакции.
 """
 
-from datetime import date, datetime, time, timedelta
+from datetime import datetime
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from preorder import clock
 from preorder.clock import real_now
-
-
-def ensure_business_hours(db: Session, moment: datetime | None = None) -> date:
-    """Вне времени приёма заказы можно показать на демочасах без сброса БД.
-
-    При повторном запуске не отматываем часы поверх уже сделанных заказов.
-    """
-    now = moment or clock.now()
-    if time(8) <= now.time() < time(17):
-        return now.date()
-    demo = now.replace(hour=11, minute=30, second=0, microsecond=0)
-    if demo < now and db.scalar(text("SELECT EXISTS (SELECT 1 FROM orders)")):
-        demo += timedelta(days=1)
-    set_demo_clock(db, demo, 1)
-    return demo.date()
 
 
 def set_demo_clock(db: Session, demo_now: datetime, speed: float) -> None:

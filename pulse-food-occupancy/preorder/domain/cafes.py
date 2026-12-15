@@ -1,12 +1,12 @@
 """Кафе для экрана «Питание»: открыто ли, принимает ли заказы, последняя и ближайшая выдача (шаг 4),
 свободные места в зале по последнему замеру (шаг 11)."""
 
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from preorder.clock import real_now
+from preorder.clock import MSK, real_now
 from preorder.domain.days import WINDOW
 from preorder.domain.occupancy import hall_view, latest_readings
 
@@ -14,8 +14,12 @@ PICKUP_LEAD = timedelta(minutes=5)   # раньше чем через 5 мину
 
 
 def floor_label(floor: int) -> str:
-    """Этаж как в тексте документа: 1, −1 (с типографским минусом)."""
-    return str(floor).replace("-", "−")
+    return str(floor)
+
+
+def pickup_floor(point_id: str | None, floor: int, counter: str) -> str:
+    """В «Юнике» выдача различается только по этажу. Буква нужна для кода ячейки."""
+    return floor_label(floor) if point_id == "unik" else f"{floor_label(floor)}, стойка {counter}"
 
 
 def ceil_minute(moment: datetime) -> datetime:
@@ -35,19 +39,35 @@ def next_slot_start(moment: datetime) -> datetime:
     return moment + timedelta(minutes=(-moment.minute) % 5)
 
 
+def next_opening(now: datetime, weekday: int, opens_at: time) -> datetime:
+    """Ближайшее будущее открытие для одного дня еженедельного расписания."""
+    local = now.astimezone(MSK)
+    day = local.date() + timedelta(days=(weekday - local.isoweekday()) % 7)
+    start = datetime.combine(day, opens_at, tzinfo=MSK)
+    return start if start > local else start + timedelta(days=7)
+
+
 def cafes_view(db: Session, now: datetime) -> list[dict]:
+    now = now.astimezone(MSK)
     rows = db.execute(
         text("""
             SELECT c.id, c.name, c.floor, c.counter_label, c.accepting, c.paused_until, c.hold_min, c.hall_code,
-                   h.opens_at, h.closes_at
+                   coalesce(c.point_id, c.id) AS point_id, h.opens_at, h.closes_at
               FROM cafes c
+              LEFT JOIN points p ON p.id = c.point_id
               LEFT JOIN cafe_hours h ON h.cafe_id = c.id AND h.weekday = :weekday
-             ORDER BY c.floor DESC
+             ORDER BY p.position, c.floor DESC, c.id
         """),
         {"weekday": now.isoweekday()},
     ).all()
+    openings: dict[str, datetime] = {}
+    for cafe, weekday, opens_at in db.execute(text("SELECT cafe_id, weekday, opens_at FROM cafe_hours")):
+        start = next_opening(now, weekday, opens_at)
+        if cafe not in openings or start < openings[cafe]:
+            openings[cafe] = start
     readings, now_real = latest_readings(db), real_now()
-    return [cafe_view(db, row, now, hall_brief(readings.get(row.hall_code), now_real, now)) for row in rows]
+    return [cafe_view(db, row, now, hall_brief(readings.get(row.hall_code), now_real, now),
+                      next_open_at=openings.get(row.id)) for row in rows]
 
 
 def hall_brief(reading, now_real: datetime, now: datetime) -> dict | None:
@@ -59,17 +79,20 @@ def hall_brief(reading, now_real: datetime, now: datetime) -> dict | None:
             "queue_len": view["queue_len"], "stale": view["stale"]}
 
 
-def cafe_view(db: Session, row, now: datetime, hall: dict | None = None) -> dict:
+def cafe_view(db: Session, row, now: datetime, hall: dict | None = None, *,
+              next_open_at: datetime | None = None) -> dict:
     accepting = row.accepting and (row.paused_until is None or row.paused_until <= now)
     view = {
         "id": row.id,
         "name": row.name,
+        "point_id": row.point_id,
         "floor": row.floor,
         "counter": row.counter_label,
         "open": False,
         "accepting": accepting,
         "opens_at": None,
         "closes_at": None,
+        "next_open_at": next_open_at.isoformat() if next_open_at else None,
         "last_pickup": None,
         "nearest_pickup": None,
         "hall": hall,                       # последний замер зала (шаг 11)
@@ -103,3 +126,18 @@ def nearest_free_slot(db: Session, cafe_id: str, earliest: datetime, last: datet
         """),
         {"cafe_id": cafe_id, "earliest": earliest, "last": last},
     ).first()
+
+
+def points_view(db: Session) -> list[dict]:
+    """Точки питания по порядку: название, подпись и кафе (стойки) точки. Кафе без точки — сама себе точка."""
+    rows = db.execute(
+        text("""
+            SELECT coalesce(p.id, c.id) AS id, coalesce(p.name, c.name) AS name, p.about,
+                   array_agg(c.id ORDER BY c.floor DESC, c.id) AS cafes, min(c.floor) AS low, max(c.floor) AS high
+              FROM cafes c LEFT JOIN points p ON p.id = c.point_id
+             GROUP BY coalesce(p.id, c.id), coalesce(p.name, c.name), p.about, p.position
+             ORDER BY coalesce(p.position, 1000), 1
+        """),
+    ).all()
+    return [{"id": r.id, "name": r.name, "about": r.about, "cafes": list(r.cafes),
+             "floors": sorted({r.low, r.high}, reverse=True)} for r in rows]

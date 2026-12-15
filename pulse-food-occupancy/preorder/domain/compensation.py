@@ -19,7 +19,7 @@ def compensate(db: Session, order, admin_id: int, item_id: int | None, qty: int 
     """Одобрить компенсацию под уже взятой строкой заказа. Возвращает сумму нового возврата."""
     if order.status != "issued":
         raise AppError("invalid_transition",
-                       "Возврат по жалобе — только после выдачи. До выдачи отмените заказ или отметьте «Нет в наличии»")
+                       "Возврат по жалобе - только после выдачи. До выдачи отмените заказ или отметьте «Нет в наличии»")
     amount = claim_amount(db, order.id, item_id, qty)
     db.execute(
         text("""

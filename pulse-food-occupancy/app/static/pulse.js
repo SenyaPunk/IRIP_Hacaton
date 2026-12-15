@@ -1,4 +1,7 @@
 import { foodAccess } from './food-access.js';
+import { foodText, splitPlace } from './food-labels.js';
+import { serverClock, weekday } from './moscow-time.js';
+import { operatorClock } from './operator-clock.js';
 
 const $ = id => document.getElementById(id);
 const icon = name => `<svg class="icon" aria-hidden="true"><use href="/static/icons.svg#${name}"></use></svg>`;
@@ -8,16 +11,17 @@ const tokenKey = 'pulse_food_token';
 const campusKey = 'pulse_food_campus';
 const isFood = location.pathname === '/services/food';
 const isWide = matchMedia('(min-width: 992px)');
-const days = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
+const days = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+const clock = serverClock();
 const state = {
   token: localStorage.getItem(tokenKey), user: null, places: [], campuses: [], campus: null,
-  testTools: false, account: null,
-  focus: null, day: Math.min(5, (new Date().getDay() + 6) % 7),
+  testTools: false, account: null, openHistory: false,
+  focus: null, day: weekday(clock.now()), followToday: true,
 };
 
 $('services').hidden = isFood;
 $('food').hidden = $('foodCrumb').hidden = !isFood;
-if (isFood) document.title = 'Питание · Пульс РТУ МИРЭА';
+if (isFood) document.title = 'Питание / Пульс РТУ МИРЭА';
 for (const button of document.querySelectorAll('[data-dismiss]')) {
   button.onclick = () => button.closest('dialog').close();
 }
@@ -177,6 +181,20 @@ function selectCampus(campus) {
 }
 
 function restoreCampus() {
+  // По ссылке с плитки или уведомления покажем заказы, сохранив обычный выбор корпуса.
+  const url = new URL(location.href);
+  if (url.hash === '#order' && url.searchParams.has('orders')) {
+    const requested = url.searchParams.get('orders');
+    const target = state.campuses.find(c => c.order_enabled && c.id === requested)
+      || state.campuses.find(c => c.order_enabled && c.id === localStorage.getItem(campusKey))
+      || state.campuses.find(c => c.order_enabled);
+    url.searchParams.delete('orders');
+    history.replaceState(history.state, '', url);
+    if (target) {
+      state.openHistory = true;
+      return selectCampus(target);
+    }
+  }
   const saved = localStorage.getItem(campusKey);
   const campus = state.campuses.find(c => c.id === saved);
   if (saved && !campus) localStorage.removeItem(campusKey);
@@ -198,6 +216,7 @@ function showFoodSection() {
   $('occupancyPanel').inert = ordering;
   $('orderPanel').inert = !ordering;
   if (!ordering) {
+    state.openHistory = false;
     releaseOrder();
     if (!enabled) $('orderPanel').replaceChildren();
     refresh();
@@ -232,10 +251,12 @@ async function prepareOrder() {
   // Не читаем корзину и сохранённые коды до подтверждения текущей сессии.
   if (!staff && !state.account) return;
   try {
-    const { renderOrder } = await import('./food-order.js?v=4');
-    if (key === orderKey && host.isConnected)
+    const { renderOrder } = await import('./food-order.js?v=9');
+    if (key === orderKey && host.isConnected) {
       disposeOrder = renderOrder(host, { campus, staff, escapeText, token: state.token,
-        testTools: state.testTools, account: state.account });
+        testTools: state.testTools, account: state.account, openHistory: state.openHistory });
+      state.openHistory = false;
+    }
   } catch (error) {
     if (key !== orderKey || !host.isConnected) return;
     console.error(error);
@@ -278,7 +299,7 @@ function initFoodPaging() {
     reset();
     suppressClick = false;
     if (tabs.hidden) return;
-    if (!event.isPrimary || event.button !== 0 || event.target.closest('input, textarea, select, dialog, [contenteditable]')) return;
+    if (!event.isPrimary || event.button !== 0 || event.target.closest('input, textarea, select, .order-options, .order-select, dialog, [contenteditable]')) return;
     gesture = {
       id: event.pointerId, x: event.clientX, y: event.clientY,
       page: Number($('occupancyPanel').inert), slider: tabs.contains(event.target),
@@ -379,18 +400,29 @@ function sourceName(c) {
   return '';
 }
 
+// Название в базе связывает зал с предзаказом. Этаж выделяем только при показе.
+function placeLabel({ name, location_hint: hint }) {
+  const { name: place, floor } = splitPlace(name);
+  hint = foodText(hint);
+  if (!floor) return { title: escapeText(place), hint };
+  const title = `${escapeText(place)} <span class="placeFloor">(${floor} этаж)</span>`;
+  hint = hint.replace(`Холл ${floor} этажа, `, 'Холл ').replace(`Этаж ${floor}, `, '');
+  return { title, hint: hint.charAt(0).toUpperCase() + hint.slice(1) };
+}
+
 function placeContent(c) {
+  const { title, hint } = placeLabel(c);
   return `
     <span class="placeHead">
       <span class="placeText">
-        <strong>${escapeText(c.name)}</strong>
-        <small>${escapeText(c.location_hint)}</small>
+        <strong>${title}</strong>
+        <small>${escapeText(hint)}</small>
       </span>
       <span class="badge">${escapeText(c.status_label)}</span>
     </span>
     <span class="track"><i style="width:${c.occupancy_pct}%"></i></span>
     <span class="placeFoot">
-      <span>Занято ${c.occupied} из ${c.capacity} · ${pct(c.occupancy_pct)}</span>
+      <span>Занято ${c.occupied} из ${c.capacity} / ${pct(c.occupancy_pct)}</span>
       <span class="forecastLink">Когда людно ${icon('next')}</span>
     </span>`;
 }
@@ -425,12 +457,13 @@ function renderPlaces() {
   });
   $('forecastSide').hidden = !list.length;
   const selected = list.find(c => c.id === state.focus);
-  if (selected) $('freeSeats').textContent = 'Свободных мест сейчас — ' + selected.free;
+  if (selected) $('freeSeats').textContent = 'Свободных мест сейчас - ' + selected.free;
   if (state.focus && previous !== state.focus && isWide.matches) loadForecast();
 }
 
 let refreshVersion = 0;
 async function refresh() {
+  updateForecastDay();
   // Оператору нужны все точки в его отдельной панели.
   const staff = $('operator').open;
   if (!staff && (!state.campus || $('occupancyPanel').inert)) return;
@@ -438,7 +471,8 @@ async function refresh() {
   try {
     const places = await api(staff ? 'canteens' : 'canteens?campus_id=' + encodeURIComponent(state.campus));
     if (version !== refreshVersion) return;
-    state.places = places.sort((a,b) => rank(a.campus_id) - rank(b.campus_id) || a.id-b.id);
+    // Внутри корпуса порядок точек выдачи задаёт сервер, включая этажи «Юника».
+    state.places = places.sort((a,b) => rank(a.campus_id) - rank(b.campus_id));
     renderPlaces();
     if ($('operator').open) renderStaff();
     $('error').hidden = true;
@@ -473,7 +507,7 @@ async function loadForecast() {
   const point = state.places.find(c => c.id === state.focus);
   if (!point) return;
   const version = ++forecastVersion;
-  $('placeName').textContent = point.name;
+  $('placeName').innerHTML = placeLabel(point).title;
   const body = $('stats');
   body.innerHTML = '<p>Загружаем статистику…</p>';
   try {
@@ -485,22 +519,24 @@ async function loadForecast() {
     }
     const bars = data.hours.map(h => `
       <div class="column ${h.is_peak ? 'peak' : h.is_quiet_recommended ? 'quiet' : ''}"
-          title="${h.label} · ${pct(h.avg_pct)} · замеров ${h.samples}">
+          title="${h.label} / ${pct(h.avg_pct)} / замеров ${h.samples}">
         <span>${Math.round(h.avg_pct)}%</span>
         <i style="height:${h.avg_pct * .86}%"></i><small>${h.hour}</small>
       </div>`).join('');
     body.innerHTML = `
-      <div class="chart" role="img" aria-label="${escapeText(data.day_name)}. ${data.hours.map(h => h.label + ' — ' + pct(h.avg_pct)).join(', ')}">${bars}</div>
-      <p>Средняя загрузка по часам. Количество замеров за выбранный день недели — ${data.total_samples}.</p>`;
+      <div class="chart" role="img" aria-label="${escapeText(data.day_name)}. ${data.hours.map(h => h.label + ' - ' + pct(h.avg_pct)).join(', ')}">${bars}</div>
+      <p>Средняя загрузка по часам.</p>`;
   } catch (error) {
     if (version === forecastVersion) body.textContent = error.message;
   }
 }
+const selectClockCampus = operatorClock(api);
+
 function openStaff() {
   $('accountDialog').close();
   $('staffMessage').hidden = true;
-  renderStaff(state.focus);
   $('operator').showModal();
+  renderStaff(state.focus);
   refresh();
 }
 function renderStaff(selected = Number($('point').value)) {
@@ -508,12 +544,17 @@ function renderStaff(selected = Number($('point').value)) {
   const ids = state.places.map(c => c.id).join(',');
   if (select.dataset.ids !== ids) {
     select.dataset.ids = ids;
-    select.replaceChildren(...state.places.map(c => new Option(c.campus_code + ' · ' + c.name, c.id)));
+    select.replaceChildren(...state.places.map(c => {
+      const { name, floor } = splitPlace(c.name);
+      return new Option(c.campus_code + ' / ' + name + (floor ? ' (' + floor + ' этаж)' : ''), c.id);
+    }));
   }
   if (state.places.some(c => c.id === selected)) select.value = String(selected);
   const c = state.places.find(c => c.id === Number(select.value));
+  const campus = state.campuses.find(item => item.id === c?.campus_id && item.order_enabled);
+  selectClockCampus(state.operatorClock ? campus : null);
   if (!c) return;
-  $('current').textContent = [`Занято ${c.occupied} из ${c.capacity}`, sourceName(c)].filter(Boolean).join(' · ');
+  $('current').textContent = [`Занято ${c.occupied} из ${c.capacity}`, sourceName(c)].filter(Boolean).join(' / ');
   $('occupied').placeholder = c.occupied;
   $('capacity').placeholder = c.capacity;
   $('stopStream').hidden = !c.stream_active;
@@ -521,7 +562,7 @@ function renderStaff(selected = Number($('point').value)) {
 }
 $('point').onchange = () => {
   $('staffMessage').hidden = true;
-  for (const form of $('operator').querySelectorAll('form')) form.reset();
+  for (const form of $('operator').querySelectorAll('form:not(#clockForm)')) form.reset();
   renderStaff();
 };
 function report(text, error = false) {
@@ -532,7 +573,7 @@ function report(text, error = false) {
 async function update(action, payload, message, method = 'POST') {
   const id = Number($('point').value);
   if (!id) return;
-  const inputs = $('operator').querySelectorAll('button:not(.close), select, input');
+  const inputs = $('operator').querySelectorAll('button:not(.close, #clockForm button), select, input:not(#orderTime)');
   inputs.forEach(item => item.disabled = true);
   report('Обрабатываем запрос…');
   try {
@@ -564,7 +605,7 @@ $('upload').onsubmit = event => {
   if (file.size > 25 * 1024 * 1024) return report('Выберите файл до 25 МБ.', true);
   const data = new FormData();
   data.append('file', file);
-  update('count/media', data, r => `Обработано кадров — ${r.frames_processed}. Людей — ${r.raw_detected_people}. Занято ${r.clamped_occupied} из ${r.capacity}.`);
+  update('count/media', data, r => `Обработано кадров - ${r.frames_processed}. Людей - ${r.raw_detected_people}. Занято ${r.clamped_occupied} из ${r.capacity}.`);
 };
 $('manual').onsubmit = event => {
   event.preventDefault();
@@ -573,16 +614,29 @@ $('manual').onsubmit = event => {
 };
 $('seats').onsubmit = event => {
   event.preventDefault();
-  update('capacity', {capacity:$('capacity').valueAsNumber}, r => `Вместимость изменена. Всего мест — ${r.capacity}.`, 'PATCH');
+  update('capacity', {capacity:$('capacity').valueAsNumber}, r => `Вместимость изменена. Всего мест - ${r.capacity}.`, 'PATCH');
 };
+
+function renderDays() {
+  segments($('days'), days.map((d,i) => [i,d]), state.day, day => {
+    state.day = day;
+    state.followToday = day === weekday(clock.now());
+    loadForecast();
+  });
+}
+
+function updateForecastDay() {
+  const today = weekday(clock.now());
+  if (!state.followToday || state.day === today) return;
+  state.day = today;
+  renderDays();
+  if (isWide.matches || $('forecastDialog').open) loadForecast();
+}
 
 async function initFood() {
   initFoodPaging();
   window.addEventListener('hashchange', showFoodSection);
-  segments($('days'), days.map((d,i) => [i,d]), state.day, day => {
-    state.day = day;
-    loadForecast();
-  });
+  renderDays();
   async function loadCampuses() {
     try {
       const campuses = await api('campuses');
@@ -607,7 +661,7 @@ async function initFood() {
     cameraButton.disabled = true;
     cameraError.hidden = true;
     try {
-      const { openCameraTest } = await import('./camera-test.js?v=2');
+      const { openCameraTest } = await import('./camera-test.js?v=3');
       openCameraTest();
     } catch (error) {
       if (cameraError.id === 'error') cameraError.textContent = 'Не удалось загрузить тест камеры. Обновите страницу.';
@@ -622,8 +676,11 @@ async function initFood() {
     clearTimeout(cameraRetry);
     try {
       const health = await api('health');
+      clock.sync(health);
+      updateForecastDay();
       state.account = health.order_guest;
       state.testTools = health.test_tools_enabled === true;
+      state.operatorClock = health.operator_clock_enabled === true;
       $('simulate').hidden = !state.testTools;
       if (currentlyOrdering()) {
         $('error').hidden = true;
@@ -660,4 +717,47 @@ async function restoreSession() {
 }
 restoreSession();
 window.addEventListener('pageshow', event => { if (event.persisted) restoreSession(); });
+// Плитка «Питание» на странице сервисов показывает активный заказ, как в исходной версии.
+const badgeStates = {
+  awaiting_payment: 'Ждёт оплаты', paid: 'Принят', awaiting_decision: 'Нужен ответ',
+  cooking: 'Готовится', ready: 'Готов к выдаче',
+};
+async function showFoodBadge() {
+  const tile = document.querySelector('.foodTile');
+  try {
+    if (document.hidden) return;
+    const [health, campuses] = await Promise.all([api('health'), api('campuses')]);
+    if (!health.order_guest) return;
+    const active = [];
+    for (const campus of campuses.filter(c => c.order_enabled)) {
+      // Студента определяет cookie гостя, как и в разделе заказа.
+      const response = await fetch(`/api/preorder/${encodeURIComponent(campus.id)}/api/v1/orders`, { cache: 'no-store' });
+      if (response.ok) {
+        const { orders } = await response.json();
+        for (const o of orders) {
+          if (o.active && badgeStates[o.status]) active.push({ ...o, campus: campus.id });
+        }
+      }
+    }
+    let badge = tile.querySelector('.foodBadge');
+    if (!active.length) {
+      tile.href = '/services/food';
+      badge?.remove();
+      return;
+    }
+    if (!badge) {
+      badge = document.createElement('span');
+      badge.className = 'foodBadge';
+      tile.append(badge);
+    }
+    const [first] = active;
+    badge.classList.toggle('ready', active.some(o => o.status === 'ready'));
+    badge.classList.toggle('ask', active.some(o => o.status === 'awaiting_decision'));
+    badge.textContent = active.length > 1 ? 'Активных заказов: ' + active.length : `№ ${first.number} / ${badgeStates[first.status]}`;
+    tile.href = '/services/food?orders=' + encodeURIComponent(first.campus) + '#order';
+  } catch { /* Без бейджа плитка работает как обычно. */ }
+  finally { setTimeout(showFoodBadge, 15000); }
+}
+
 if (isFood) initFood();
+else showFoodBadge();

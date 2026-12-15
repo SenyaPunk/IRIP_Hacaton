@@ -93,7 +93,7 @@ def student_cancel(db: Session, order, now: datetime) -> int:
     if order.status in STUDENT_CANCELLABLE or late_move:
         return cancel_order(db, order, "student", "student", None, now)
     if order.status in STARTED:
-        raise AppError("invalid_transition", "Повар уже начал готовить — отменить заказ может администратор кафе")
+        raise AppError("invalid_transition", "Повар уже начал готовить - отменить заказ может администратор кафе")
     raise AppError("invalid_transition", "Этот заказ уже нельзя отменить")
 
 
