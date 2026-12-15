@@ -1,0 +1,85 @@
+.os-staff {
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.os-controls, .os-tabs, .os-actions, .os-row, .os-inline,
+.os-card header, .os-board header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
+.os-controls { margin: 20px 0 8px; gap: 16px }
+.os-controls select { max-width: 100%; width: auto; text-overflow: ellipsis }
+.os-controls select:disabled { opacity: 1; cursor: default }
+.os-controls .os-time { color: var(--muted); margin-left: auto }
+.os-tabs { gap: 2px 24px; border-bottom: 1px solid var(--line); margin-bottom: 16px }
+.os-tab { min-height: 42px; color: var(--gray); font-weight: 500; border-bottom: 2px solid transparent }
+.os-tab[aria-pressed=true] { border-color: var(--blue); color: var(--link) }
+.os-staff [data-list], .os-staff form, .os-staff .os-actions, .os-staff .os-row > * { min-width: 0 }
+.os-staff button:focus-visible { outline-offset: -2px }
+.os-staff .hint { font-size: 13px }
+.os-staff .os-success { color: var(--green) }
+.os-staff .os-error { color: var(--red) }
+.os-message { margin-bottom: 12px; color: var(--green); font-weight: 500 }
+.os-staff[aria-busy=true] > :not(dialog) { pointer-events: none; cursor: progress }
+.os-split, .os-grid { display: grid; align-items: start; gap: 16px 24px; grid-template-columns: repeat(2, minmax(0, 1fr)) }
+.os-split > *, .os-grid > * { min-width: 0 }
+.os-grid:has(> :only-child) { grid-template-columns: minmax(0, 1fr) }
+.os-card, .os-staff dialog form { display: grid; gap: 14px }
+.os-card { border: 1px solid var(--line); padding: 16px; border-radius: 10px; align-content: start }
+.os-staff [data-result] .os-card { margin-top: 16px }
+.os-card header .hint { margin-left: auto }
+.os-card h3 { font-weight: 600 }
+.os-actions { gap: 8px 12px }
+.os-actions .link { min-height: 32px }
+.os-row { justify-content: space-between; gap: 6px 12px; padding: 10px 0 }
+.os-row + .os-row { border-top: 1px solid var(--line) }
+.os-row .os-actions { margin-left: auto }
+.os-card .os-row { padding-block: 4px }
+.os-row s { color: var(--muted) }
+.os-staff .os-inline { align-items: end; gap: 8px; margin-bottom: 12px }
+.os-inline > :not(button) { flex: 1 1 94px; min-width: 0 }
+.os-staff label { display: grid; gap: 5px }
+.os-inline .btn { min-height: 36px }
+.os-staff dialog .os-actions { justify-content: flex-end; margin-top: 4px }
+.os-staff dialog input, .os-staff dialog select { background: var(--surface) }
+.os-staff dialog video { width: 100%; max-height: 50dvh; border-radius: 6px; background: #000 }
+.os-table { width: 100%; border-collapse: collapse; text-align: left; font-size: 13px; margin-bottom: 8px }
+.os-table th { font-weight: 500 }
+.os-table thead th { color: var(--muted); vertical-align: bottom; line-height: 17px }
+.os-table td, .os-table th { padding: 7px 4px; border-bottom: 1px solid var(--line) }
+.os-table td span { white-space: nowrap }
+.os-table .os-now { background: var(--raised) }
+.os-table .link { min-width: 34px; min-height: 28px }
+.os-staff [data-list]:fullscreen { background: var(--surface); padding: 4vw; overflow: auto }
+.os-staff [data-list]:fullscreen .os-board .link { display: none }
+.os-staff [data-list]:fullscreen .os-board h2 { font-size: clamp(18px, 2.4vw, 48px); line-height: 1.4 }
+.os-board header { justify-content: space-between }
+.os-numbers { display: flex; flex-wrap: wrap; gap: 18px 24px; font-size: clamp(32px, 5vw, 96px); line-height: 1.2; font-weight: 600 }
+.os-numbers > div { text-align: center }
+.os-numbers .hint { font-size: clamp(14px, 1.2vw, 22px); font-weight: 400; color: var(--muted) }
+@media (hover: hover) {
+  .os-tab:hover { color: white }
+}
+@media (max-width: 880px) {
+  .os-grid, .os-split { grid-template-columns: minmax(0, 1fr); gap: 12px }
+  .os-board .os-split { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .os-tabs { column-gap: 16px }
+}
+@media (max-width: 650px) {
+  .os-controls { gap: 8px; margin-top: 14px }
+  .os-controls select { flex-basis: 100% }
+  .os-controls .os-time { margin: 0 auto 0 0 }
+  .os-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 6px; justify-items: center }
+  .os-tab { font-size: 13px; min-height: 38px; text-align: center; width: 100% }
+  .os-card { padding: 12px; gap: 10px }
+  .os-staff .divider { margin: 16px 0 10px }
+  .os-staff .os-row, .os-actions { gap: 8px; font-size: 13px }
+  .os-staff input, .os-staff select { font-size: 16px }
+  .os-staff .os-inline .btn { min-height: 36px }
+  .os-table { font-size: 12px }
+  .os-table td, .os-table th { padding: 6px 2px }
+}
+@media (max-width: 400px) {
+  .os-tab { font-size: 12px }
+  .os-staff .os-inline .btn { flex: 1 1 100% }
+  .os-staff .os-inline > :not(button) { flex-basis: 45% }
+  .os-staff .os-inline input { font-size: 14px }
+}

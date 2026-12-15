@@ -1,0 +1,104 @@
+/* «Заказ еды» внутри общей страницы «Питание». */
+.fm-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(360px, 2fr); gap: 32px }
+.fm-menu, .fm-cart { min-width: 0 }
+.fm-title { display: flex; align-items: center; gap: 14px; margin: 24px 0 16px }
+.fm-title .divider { flex: 1; margin: 0 }
+.fm-history { font-size: 13px; font-weight: 500; line-height: 24px }
+.fm-menu .fm-history, .fm-return, .fm-dock { display: none }
+.fm-tools, .fm-qty, .fm-between, .fm-dish, .fm-check, .fm-pick, .fm-pauses { display: flex; align-items: center }
+.fm-tools { gap: 10px; margin-bottom: 6px }
+.fm .segmented, .fm .segmented button { flex: 1; min-width: 0 }
+.fm .segmented button { padding-inline: 5px }
+.fm-filter.btn { width: 36px; height: 36px; padding: 0; font-size: 17px }
+.fm-filter[aria-pressed=true], .fm-filter[aria-expanded=true] { border-color: var(--blue); color: var(--link) }
+.fm-filters { padding: 14px 0; border-bottom: 1px solid var(--line); font-size: 13px }
+.fm-filter-list, .fm-pauses { display: flex; flex-wrap: wrap; gap: 8px 18px }
+.fm-filters > p { margin-top: 10px }
+.fm-filters > .link { margin-top: 6px }
+.fm-filters > p:empty { margin: 0 }
+.fm-check { gap: 8px; cursor: pointer; min-height: 30px }
+.fm input:is([type=checkbox],[type=radio]) { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--primary); cursor: pointer }
+.fm-consent { margin-top: 8px; padding: 12px; background: var(--raised); border-radius: 8px }
+.fm-consent .btn { display: inline-flex; margin: 10px 12px 0 0 }
+.fm-dish { gap: 16px; padding: 14px 0 }
+.fm-dish + .fm-dish, .fm-between + .fm-between { border-top: 1px solid var(--line) }
+.fm-photo { flex: none; width: 82px; aspect-ratio: 1; overflow: hidden; border-radius: 9px; background: var(--raised) }
+.fm-photo::before { content: ""; display: block; width: 104%; height: 104%; margin: -2%; background: url('./assets/dishes.png') var(--dx) var(--dy) / 500% 200% }
+.fm-description { flex: 1; min-width: 0; overflow-wrap: anywhere }
+.fm h3 { font-size: 15px; line-height: 21px }
+.fm-description p, .fm small, .fm-empty p, .fm-pauses, .fm-checkout p, .fm-schedule { font-size: 13px; line-height: 19px; color: var(--muted) }
+.fm-description p, .fm small { display: block; margin-top: 2px }
+.fm-description strong { display: block; margin-top: 7px; font-size: 15px }
+.fm-sold .fm-photo { filter: grayscale(1); opacity: .6 }
+.fm-sold .fm-description { color: var(--muted) }
+.fm-qty { border-radius: 7px; background: #242424; flex: none; font-weight: 500; text-align: center }
+.fm-qty button { width: 34px; height: 34px; font-size: 20px; font-weight: 400; line-height: 1; color: var(--link); border-radius: inherit }
+.fm-qty span { min-width: 20px; font-variant-numeric: tabular-nums }
+.fm-add { background: #4096ff1a }
+.fm-add button { width: 40px }
+@media (hover: hover) {
+  .fm-qty button:not(:disabled):hover { background: #4096ff24 }
+  .fm-pick:hover { background: var(--raised) }
+}
+.fm-cart { align-self: start; position: sticky; top: 0 }
+.fm-box { border: 1px solid var(--line); border-radius: 10px; padding: 16px }
+.fm-empty { padding: 16px 0 30px; text-align: center; border-bottom: 1px solid var(--line) }
+.fm-empty strong { font-size: 15px }
+.fm-empty p { margin-top: 4px }
+.fm-nearest h3 { margin: 18px 0 2px }
+.fm-between { justify-content: space-between; gap: 10px; padding: 12px 0; overflow-wrap: anywhere }
+.fm-between:last-child { padding-bottom: 0 }
+.fm time { white-space: nowrap; font-size: 13px; font-variant-numeric: tabular-nums; font-weight: 500 }
+.fm-nearest time { color: var(--green) }
+.fm-line:first-child { padding-top: 0 }
+.fm-lines { margin-bottom: 18px }
+.fm-cart .segmented + .segmented { margin-top: 8px }
+.fm-schedule { margin-top: 12px }
+.fm-schedule select { color: var(--text); font-size: 14px }
+.fm-schedule .fm-check, .fm-pauses { margin-top: 8px }
+.fm-offers:not(:empty) { margin-top: 18px }
+.fm-offers h3 { margin-bottom: 8px }
+.fm-pick { gap: 10px; border: 1px solid var(--line); padding: 10px; border-radius: 8px; cursor: pointer }
+.fm-pick + .fm-pick { margin-top: 7px }
+.fm-pick:has(:checked) { border-color: var(--primary); background: #1668dc0c }
+.fm-pick span { flex: 1; min-width: 0; font-size: 13px; line-height: 18px; overflow-wrap: anywhere }
+.fm-pick small { font-size: 12px }
+.fm-checkout { margin-top: 16px }
+.fm-checkout .btn { width: 100%; font-weight: 500; min-height: 40px }
+.fm-checkout p { font-size: 12px; text-align: center; margin-top: 8px }
+.fm .fm-error, .fm [data-filter-error] { color: var(--red); font-size: 13px; overflow-wrap: anywhere }
+.fm-info { font-size: 13px; color: var(--gray); margin-bottom: 12px }
+
+@media (max-width: 991px) {
+  .fm-grid { display: block }
+  .fm-menu .fm-history { display: block }
+  .fm-cart { position: static }
+  .fm:not(.fm-in-cart) .fm-cart, .fm-in-cart .fm-menu { display: none }
+  .fm-return { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 12px }
+  .fm-dock { display: block; position: sticky; bottom: calc(94px + env(safe-area-inset-bottom)); padding: 10px 0 6px; background: var(--surface) }
+  .fm-dock .btn { min-height: 44px; width: 100%; font-weight: 500 }
+  .fm-qty button { height: 38px; width: 38px }
+}
+@media (max-width: 575px) {
+  .fm-title { margin: 20px 0 12px }
+  .fm-dish { gap: 11px; padding: 12px 0 }
+  .fm-photo { width: 68px }
+  .fm-description p { font-size: 12px; line-height: 17px }
+  .fm-description strong { margin-top: 4px }
+  .fm h3, .fm-description strong { font-size: 14px }
+  .fm-tools { gap: 7px; margin-bottom: 4px }
+  .fm-tools .segmented button { font-size: 13px; padding-inline: 0 }
+  .fm-tools .segmented button:first-child { flex: .6 }
+  .fm-tools .segmented button:nth-child(3) { flex: 1.18 }
+  .fm-box { padding: 12px }
+  .fm-qty button { width: 34px; height: 36px }
+}
+@media (max-width: 374px) {
+  .fm-photo { width: 54px }
+  .fm-tools .segmented button { font-size: 12px }
+  .fm-pick { flex-wrap: wrap; gap: 6px }
+  .fm-pick span { min-width: 128px }
+  .fm-pick time { margin-left: 22px }
+  .fm-filter.btn { width: 30px }
+  .fm-dish { gap: 8px }
+}

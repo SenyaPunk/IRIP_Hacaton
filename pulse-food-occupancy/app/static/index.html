@@ -1,706 +1,178 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="ru">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
-  <title>Пульс · Питание — Загруженность столовых МИРЭА</title>
-  <style>
-    :root {
-      --bg: #f6f4ef;
-      --surface: #ffffff;
-      --ink: #131a2e;
-      --muted: #5f687d;
-      --border: #e5dfd4;
-      --blue: #2563eb;
-      --blue-bg: #ebf2ff;
-      --green: #10b981;
-      --green-bg: #e7faf3;
-      --amber: #f59e0b;
-      --amber-bg: #fef6df;
-      --red: #ef4444;
-      --red-bg: #feecec;
-      --orange: #f97316;
-      --radius: 16px;
-    }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--ink);
-      line-height: 1.45;
-      min-height: 100vh;
-    }
-    .app-shell {
-      max-width: 820px;
-      margin: 0 auto;
-      padding: 14px 14px 48px;
-    }
-    header {
-      background: var(--ink);
-      color: #fff;
-      border-radius: var(--radius);
-      padding: 14px 16px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 12px;
-      flex-wrap: wrap;
-      margin-bottom: 14px;
-    }
-    .brand { display: flex; flex-direction: column; gap: 2px; }
-    .brand-title { font-size: 18px; font-weight: 800; letter-spacing: -0.2px; }
-    .brand-title span { color: #ffd43b; }
-    .brand-sub { font-size: 12px; color: #b9c4dc; }
-    .user-box { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .role-badge {
-      font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 999px;
-      background: rgba(255,255,255,0.14); color: #fff;
-    }
-    .role-badge.staff { background: var(--orange); color: #fff; }
-    .btn {
-      border: none; border-radius: 10px; padding: 8px 13px; font-size: 13px;
-      font-weight: 600; cursor: pointer; transition: opacity .15s, transform .05s;
-    }
-    .btn:active { transform: scale(0.98); }
-    .btn-primary { background: var(--blue); color: #fff; }
-    .btn-orange { background: var(--orange); color: #fff; }
-    .btn-green { background: var(--green); color: #fff; }
-    .btn-red { background: var(--red); color: #fff; }
-    .btn-ghost { background: rgba(255,255,255,0.14); color: #fff; }
-    .btn-outline { background: var(--surface); color: var(--ink); border: 1px solid var(--border); }
-    .btn-sm { padding: 6px 10px; font-size: 12px; }
-
-    /* Auth Screen */
-    .auth-card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 22px 18px;
-      max-width: 440px;
-      margin: 28px auto;
-    }
-    .auth-card h2 { font-size: 20px; margin-bottom: 6px; }
-    .auth-card p { font-size: 13px; color: var(--muted); margin-bottom: 16px; }
-    .field { margin-bottom: 12px; }
-    .field label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
-    .field input, .field select {
-      width: 100%; padding: 10px 12px; border: 1px solid var(--border);
-      border-radius: 10px; font-size: 14px; background: #fff; color: var(--ink);
-    }
-    .field input:focus { outline: 2px solid var(--blue); border-color: transparent; }
-    .quick-logins {
-      display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; padding-top: 14px;
-      border-top: 1px dashed var(--border);
-    }
-    .quick-logins span { width: 100%; font-size: 11px; color: var(--muted); }
-
-    /* Campus Pills */
-    .toolbar {
-      display: flex; justify-content: space-between; align-items: center;
-      gap: 10px; flex-wrap: wrap; margin-bottom: 12px;
-    }
-    .pills { display: flex; gap: 6px; flex-wrap: wrap; }
-    .pill {
-      padding: 7px 13px; border-radius: 999px; font-size: 13px; font-weight: 600;
-      border: 1px solid var(--border); background: var(--surface); color: var(--ink); cursor: pointer;
-    }
-    .pill.active { background: var(--ink); color: #fff; border-color: var(--ink); }
-    .live-indicator {
-      font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px;
-    }
-    .dot {
-      width: 8px; height: 8px; border-radius: 50%; background: var(--green);
-      display: inline-block; animation: pulse 1.8s infinite;
-    }
-    @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
-
-    /* Privacy strip */
-    .privacy-banner {
-      background: var(--green-bg); border: 1px solid #b8eed9; color: #0b5c41;
-      border-radius: 12px; padding: 9px 12px; font-size: 12px; margin-bottom: 12px;
-    }
-
-    /* Canteen Cards */
-    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 12px; }
-    .card {
-      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
-      padding: 15px; display: flex; flex-direction: column; gap: 10px;
-    }
-    .card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
-    .card-title { font-size: 16px; font-weight: 700; }
-    .card-loc { font-size: 12px; color: var(--muted); margin-top: 2px; }
-    .badge {
-      font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 999px; white-space: nowrap;
-    }
-    .badge.free { background: var(--green-bg); color: #0a7a55; }
-    .badge.moderate { background: var(--amber-bg); color: #9a6000; }
-    .badge.busy { background: var(--red-bg); color: #b91c1c; }
-    .live-tag {
-      display: inline-block; font-size: 10px; font-weight: 800; color: #fff;
-      background: var(--red); border-radius: 4px; padding: 1px 5px; margin-left: 6px; vertical-align: middle;
-    }
-    .stats-row { display: flex; justify-content: space-between; align-items: baseline; }
-    .big-free { font-size: 24px; font-weight: 800; }
-    .big-free small { font-size: 13px; font-weight: 500; color: var(--muted); }
-    .occ-meta { font-size: 12px; color: var(--muted); text-align: right; }
-    .bar-track {
-      height: 10px; background: #ece8e0; border-radius: 999px; overflow: hidden;
-    }
-    .bar-fill { height: 100%; border-radius: 999px; transition: width 0.35s ease; }
-    .bar-fill.free { background: var(--green); }
-    .bar-fill.moderate { background: var(--amber); }
-    .bar-fill.busy { background: var(--red); }
-    .card-foot {
-      display: flex; justify-content: space-between; align-items: center; gap: 8px;
-      padding-top: 6px; border-top: 1px solid #f0ece4; font-size: 11.5px; color: var(--muted);
-    }
-
-    /* Modal / Drawer for Forecast ("Когда людно") */
-    .panel {
-      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
-      padding: 16px; margin-top: 14px;
-    }
-    .panel-header {
-      display: flex; justify-content: space-between; align-items: center; gap: 10px;
-      margin-bottom: 12px; flex-wrap: wrap;
-    }
-    .panel-header h3 { font-size: 17px; }
-    .day-tabs { display: flex; gap: 5px; flex-wrap: wrap; margin-bottom: 12px; }
-    .day-tab {
-      padding: 5px 10px; border-radius: 8px; border: 1px solid var(--border);
-      background: var(--bg); font-size: 12px; font-weight: 600; cursor: pointer;
-    }
-    .day-tab.active { background: var(--blue); color: #fff; border-color: var(--blue); }
-    .forecast-highlights {
-      display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px;
-    }
-    .hl-box {
-      flex: 1; min-width: 180px; border-radius: 12px; padding: 10px 12px; font-size: 13px;
-    }
-    .hl-box.peak { background: var(--red-bg); color: #991b1b; }
-    .hl-box.quiet { background: var(--green-bg); color: #065f46; }
-    .hl-box b { display: block; font-size: 15px; margin-top: 2px; }
-    .chart {
-      display: flex; align-items: flex-end; gap: 6px; height: 170px;
-      padding: 16px 4px 4px; border-bottom: 2px solid var(--border);
-    }
-    .chart-col {
-      flex: 1; display: flex; flex-direction: column; align-items: center; height: 100%; justify-content: flex-end;
-    }
-    .chart-pct { font-size: 10px; font-weight: 700; margin-bottom: 3px; color: var(--muted); }
-    .chart-bar {
-      width: 100%; max-width: 36px; border-radius: 6px 6px 2px 2px; min-height: 6px;
-      transition: height .3s ease;
-    }
-    .chart-bar.free { background: var(--green); }
-    .chart-bar.moderate { background: var(--amber); }
-    .chart-bar.busy { background: var(--red); }
-    .chart-bar.is-peak { outline: 2.5px solid #991b1b; }
-    .chart-bar.is-quiet { outline: 2.5px solid #047857; }
-    .chart-lbl { font-size: 11px; color: var(--muted); margin-top: 6px; }
-    .empty-forecast {
-      background: var(--amber-bg); border: 1px solid #f7d98b; color: #7c4a00;
-      border-radius: 12px; padding: 14px; font-size: 13.5px;
-    }
-
-    /* Staff Camera Control Panel */
-    .staff-panel {
-      background: var(--surface); border: 2px solid var(--orange); border-radius: var(--radius);
-      padding: 16px; margin-top: 16px;
-    }
-    .staff-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin-top: 12px; }
-    .staff-box {
-      background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 12px;
-      display: flex; flex-direction: column; gap: 8px;
-    }
-    .staff-box h4 { font-size: 13.5px; }
-    .staff-box p { font-size: 12px; color: var(--muted); }
-    .row-inline { display: flex; gap: 6px; align-items: center; }
-    .row-inline input { flex: 1; padding: 7px 9px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; }
-    .toast {
-      margin-top: 10px; padding: 10px 12px; border-radius: 10px; font-size: 13px; display: none;
-    }
-    .toast.ok { display: block; background: var(--green-bg); color: #065f46; border: 1px solid #a7f3d0; }
-    .toast.err { display: block; background: var(--red-bg); color: #991b1b; border: 1px solid #fecaca; }
-    .hidden { display: none !important; }
-  </style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#141414">
+  <title>Сервисы · Пульс РТУ МИРЭА</title>
+  <link rel="icon" href="/static/assets/mirea.png">
+  <link rel="preload" href="/static/assets/onest.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/static/pulse.css?v=5">
+  <link rel="stylesheet" href="/static/food-order.css">
+  <link rel="stylesheet" href="/static/order-ticket.css">
+  <link rel="stylesheet" href="/static/order-staff.css">
+  <script type="module" src="/static/pulse.js?v=5"></script>
 </head>
 <body>
-  <div class="app-shell">
-    <header>
-      <div class="brand">
-        <div class="brand-title">Пульс · <span>Питание</span></div>
-        <div class="brand-sub">Загруженность столовых и прогноз «Когда людно» · Команда «Династия»</div>
-      </div>
-      <div class="user-box" id="headerUserBox"></div>
-    </header>
+  <header class="shell">
+    <nav class="wrap nav" aria-label="Основная навигация">
+      <a class="brand" href="/services"><img src="/static/assets/mirea.png" alt="">Пульс РТУ МИРЭА</a>
+      <a href="https://pulse.mirea.ru/lessons" rel="noopener noreferrer" target="_blank" aria-label="Мои занятия в Пульсе"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#lessons"></use></svg><span>Мои занятия</span></a>
+      <a href="/services" class="selected" aria-current="true" aria-label="Сервисы"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#services"></use></svg><span>Сервисы</span></a>
+      <a href="https://pulse.mirea.ru/scanner" class="scanner" rel="noopener noreferrer" target="_blank" aria-label="QR-сканер в Пульсе"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#scan"></use></svg></a>
+      <a href="https://pulse.mirea.ru/services/group" rel="noopener noreferrer" target="_blank" aria-label="Учебная группа в Пульсе"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#group"></use></svg><span>Учебная группа</span></a>
+      <button id="profile" class="profile" aria-label="Профиль" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#user"></use></svg><span id="roleLabel">Студент</span></button>
+    </nav>
+  </header>
 
-    <!-- AUTH VIEW -->
-    <section id="authSection" class="auth-card hidden">
-      <h2>Вход в раздел «Питание»</h2>
-      <p>Выберите тестовую учётную запись. После перезагрузки страницы (F5) сессия и данные сохраняются.</p>
-      <form id="loginForm">
-        <div class="field">
-          <label for="loginUsername">Логин</label>
-          <input id="loginUsername" type="text" placeholder="student или staff" required />
+  <main class="wrap">
+    <nav class="breadcrumb" aria-label="Путь к сервису">
+      <a href="/services">Сервисы</a>
+      <span id="foodCrumb" hidden>Питание</span>
+    </nav>
+    <div class="surface">
+      <section id="services" hidden>
+        <h1 class="pageHeading">Сервисы</h1>
+        <div class="tiles">
+          <a class="foodTile" href="/services/food"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#food"></use></svg><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#food"></use></svg><span>Питание</span></a>
         </div>
-        <div class="field">
-          <label for="loginPassword">Пароль</label>
-          <input id="loginPassword" type="password" placeholder="Пароль" required />
+      </section>
+      <section id="food" hidden>
+        <div class="toolbar">
+          <div class="foodTitle">
+            <a class="back" href="/services" aria-label="Назад к сервисам"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#back"></use></svg></a>
+            <h1>Питание</h1>
+          </div>
+          <div id="campusPicker" hidden>
+            <button type="button" class="btn" id="changeCampus" aria-haspopup="menu" aria-expanded="false" aria-controls="campusOptions">
+              <span id="campusAddress">Выберите корпус</span>
+              <span id="campusShort" aria-hidden="true">Корпус</span>
+              <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#next"></use></svg>
+            </button>
+            <div id="campusOptions" role="menu" aria-label="Корпуса" hidden></div>
+          </div>
+          <div class="tools">
+            <button type="button" class="btn" id="cameraTest" aria-label="Тест камеры" title="Тест камеры" aria-haspopup="dialog" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#camera"></use></svg><span>Тест камеры</span></button>
+            <button type="button" class="btn square" id="manage" hidden aria-label="Панель оператора" title="Панель оператора" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#settings"></use></svg></button>
+          </div>
         </div>
-        <button class="btn btn-primary" type="submit" style="width:100%">Войти</button>
-        <div id="loginError" class="toast"></div>
+        <div id="cameraLoadError" class="notice" role="alert" hidden>
+          Не удалось загрузить тест камеры. <button type="button" class="link" id="reloadCamera">Обновить страницу</button>
+        </div>
+        <div id="error" class="notice" role="alert" hidden></div>
+        <div id="campusContent" hidden>
+          <nav id="foodSections" aria-label="Разделы питания">
+            <a id="occupancyTab" href="#occupancy" aria-controls="occupancyPanel" draggable="false">Загруженность</a>
+            <a id="orderTab" href="#order" aria-controls="orderPanel" draggable="false">Заказ еды</a>
+          </nav>
+          <div id="foodPages">
+            <section id="occupancyPanel" class="layout" aria-labelledby="occupancyTab">
+              <section aria-labelledby="placesTitle">
+                <h2 id="placesTitle" class="divider">Столовые и буфеты</h2>
+                <div id="places"></div>
+              </section>
+              <aside id="forecastSide">
+                <h2 class="divider">Когда людно</h2>
+                <div id="forecast">
+                  <h3 id="placeName"></h3>
+                  <div class="hint" id="freeSeats"></div>
+                  <div id="days" class="segmented" role="group" aria-label="День недели"></div>
+                  <div id="stats" aria-live="polite"></div>
+                </div>
+              </aside>
+            </section>
+            <section id="orderPanel" aria-labelledby="orderTab" inert></section>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <dialog id="forecastDialog" aria-labelledby="forecastTitle">
+    <div class="dialogHead">
+      <h2 id="forecastTitle">Когда людно</h2>
+      <button class="close" type="button" data-dismiss aria-label="Закрыть"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"></use></svg></button>
+    </div>
+  </dialog>
+  <dialog id="accountDialog" aria-labelledby="accountTitle">
+    <div class="dialogHead">
+      <h2 id="accountTitle">Профиль</h2>
+      <button class="close" type="button" data-dismiss aria-label="Закрыть"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"></use></svg></button>
+    </div>
+    <details id="staffLogin">
+      <summary>Вход для сотрудников</summary>
+      <form id="login">
+        <label>Логин<input name="username" autocomplete="username" required></label>
+        <label>Пароль<input type="password" name="password" autocomplete="current-password" required></label>
+        <button type="submit" class="btn primary">Войти</button>
       </form>
-      <div class="quick-logins">
-        <span>Быстрое заполнение для демонстрации:</span>
-        <button class="btn btn-outline btn-sm" type="button" onclick="fillDemo('student','student123')">Студент (student)</button>
-        <button class="btn btn-outline btn-sm" type="button" onclick="fillDemo('staff','staff123')">Оператор камер (staff)</button>
-      </div>
-    </section>
+    </details>
+    <p class="notice" id="accountError" role="alert" hidden></p>
+    <button class="btn block" id="openStaff" hidden>Панель оператора</button>
+    <button class="link block" id="logout" hidden>Выйти</button>
+  </dialog>
+  <dialog id="operator" aria-labelledby="staffTitle">
+    <div class="dialogHead">
+      <h2 id="staffTitle">Панель оператора</h2>
+      <button class="close" type="button" data-dismiss aria-label="Закрыть"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"></use></svg></button>
+    </div>
+    <label for="point">Точка питания</label>
+    <select id="point"></select>
+    <div class="staffInfo" id="current"></div>
+    <div class="fields">
+      <form id="manual">
+        <label for="occupied">Занято мест</label>
+        <div class="inline"><input type="number" id="occupied" min="0" max="5000" required><button class="btn primary">Записать</button></div>
+      </form>
+      <form id="seats">
+        <label for="capacity">Вместимость</label>
+        <div class="inline"><input type="number" id="capacity" min="1" max="2000" required><button class="btn">Изменить</button></div>
+      </form>
+    </div>
+    <h3 class="divider">Источник данных</h3>
+    <p class="hint">Поток меняет число занятых мест каждые 3 секунды.</p>
+    <div class="inline">
+      <button class="btn" id="simulate" hidden>Запустить симулятор</button>
+      <button class="btn" id="stopStream">Остановить</button>
+    </div>
+    <details>
+      <summary>Камера на сервере</summary>
+      <form class="inline" id="stream">
+        <input id="cameraSrc" type="text" aria-label="Индекс камеры или адрес потока" placeholder="0 или rtsp://…" required maxlength="256">
+        <button class="btn">Подключить</button>
+      </form>
+    </details>
+    <details>
+      <summary>Загрузить фото или видео</summary>
+      <form id="upload">
+        <input type="file" id="media" accept=".jpg,.jpeg,.png,.webp,.mp4,.avi,.mov,.mkv" aria-label="Файл до 25 МБ" required>
+        <button class="btn">Посчитать и записать</button>
+      </form>
+    </details>
+    <div id="staffMessage" role="status" hidden></div>
+  </dialog>
 
-    <!-- MAIN APP VIEW -->
-    <main id="appSection" class="hidden">
-      <div class="privacy-banner" id="privacyBanner">
-        Без персональных данных: система считает только количество людей в зале, без распознавания лиц и сохранения изображений.
-      </div>
-
-      <div class="toolbar">
-        <div class="pills" id="campusPills"></div>
-        <div class="live-indicator">
-          <span class="dot"></span>
-          <span id="refreshStatus">Автообновление каждые 3 сек.</span>
-        </div>
-      </div>
-
-      <div class="grid" id="canteenGrid"></div>
-
-      <!-- FORECAST PANEL (История 4: «Когда людно») -->
-      <section id="forecastPanel" class="panel hidden">
-        <div class="panel-header">
-          <h3 id="forecastTitle">Когда людно</h3>
-          <button class="btn btn-outline btn-sm" onclick="closeForecast()">Закрыть</button>
-        </div>
-        <div class="day-tabs" id="dayTabs"></div>
-        <div id="forecastBody"></div>
-      </section>
-
-      <!-- STAFF PANEL (Вторая роль: управление камерами и вместимостью) -->
-      <section id="staffPanel" class="staff-panel hidden">
-        <div class="panel-header">
-          <h3>Панель оператора камер и точек (роль staff)</h3>
-          <select id="staffCanteenSelect" style="padding:7px 10px;border-radius:8px;border:1px solid var(--border);font-size:13px;"></select>
-        </div>
-
-        <div class="staff-grid">
-          <!-- 1. Live Stream / Simulator -->
-          <div class="staff-box">
-            <h4>1. Живой поток / симулятор</h4>
-            <p>Запускает фоновое обновление числа людей каждые 3 сек. (симулятор или индекс веб-камеры / RTSP).</p>
-            <div class="row-inline">
-              <button class="btn btn-green btn-sm" onclick="startStream('simulator')">Старт симулятора</button>
-              <button class="btn btn-red btn-sm" onclick="stopStream()">Стоп</button>
-            </div>
-            <div class="row-inline">
-              <input id="cameraSrcInput" type="text" placeholder="Камера: 0 или rtsp://..." />
-              <button class="btn btn-outline btn-sm" onclick="startStream('camera')">Камера</button>
-            </div>
-          </div>
-
-          <!-- 2. Upload photo / video -->
-          <div class="staff-box">
-            <h4>2. Подсчёт по фото или видео</h4>
-            <p>Загрузите тестовое фото (.jpg/.png) или видео (.mp4). Кадры не сохраняются — в БД идёт только число.</p>
-            <input id="mediaFileInput" type="file" accept=".jpg,.jpeg,.png,.webp,.mp4,.avi,.mov" style="font-size:12px;" />
-            <button class="btn btn-orange btn-sm" onclick="uploadMedia()">Посчитать людей</button>
-          </div>
-
-          <!-- 3. Manual count & boundaries test -->
-          <div class="staff-box">
-            <h4>3. Проверка счётчика и границ</h4>
-            <p>Введите число людей: &gt; вместимости обрежется до макс., а отрицательное отклонится ошибкой.</p>
-            <div class="row-inline">
-              <input id="manualCountInput" type="number" placeholder="Напр. 85 или -5" />
-              <button class="btn btn-primary btn-sm" onclick="sendManualCount()">Записать</button>
-            </div>
-          </div>
-
-          <!-- 4. Capacity setting -->
-          <div class="staff-box">
-            <h4>4. Вместимость точки</h4>
-            <p>Задаёт максимум посадочных мест в настройках (1..2000). Сохраняется после перезагрузки.</p>
-            <div class="row-inline">
-              <input id="capacityInput" type="number" placeholder="Мест (напр. 120)" />
-              <button class="btn btn-outline btn-sm" onclick="updateCapacity()">Сохранить</button>
-            </div>
-          </div>
-        </div>
-        <div id="staffToast" class="toast"></div>
-      </section>
-    </main>
-  </div>
-
-  <script>
-    const TOKEN_KEY = "pulse_food_token";
-    const DAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
-    let state = {
-      token: localStorage.getItem(TOKEN_KEY) || "",
-      user: null,
-      campuses: [],
-      canteens: [],
-      selectedCampus: "",
-      forecastCanteenId: null,
-      forecastDay: Math.min(5, (new Date().getDay() + 6) % 7),
-      pollTimer: null,
-    };
-
-    function fillDemo(u, p) {
-      document.getElementById("loginUsername").value = u;
-      document.getElementById("loginPassword").value = p;
-    }
-
-    async function apiFetch(url, options = {}) {
-      const headers = options.headers || {};
-      if (state.token) headers["Authorization"] = "Bearer " + state.token;
-      const resp = await fetch(url, { ...options, headers });
-      let data = null;
-      try { data = await resp.json(); } catch (_) {}
-      if (!resp.ok) {
-        let msg = "Ошибка запроса (" + resp.status + ")";
-        if (data && data.detail) {
-          msg = Array.isArray(data.detail)
-            ? data.detail.map(e => (e.loc ? e.loc.slice(-1)[0] + ": " : "") + e.msg).join("; ")
-            : String(data.detail);
-        }
-        throw new Error(msg);
-      }
-      return data;
-    }
-
-    function showToast(id, msg, isErr = false) {
-      const el = document.getElementById(id);
-      el.textContent = msg;
-      el.className = "toast " + (isErr ? "err" : "ok");
-    }
-
-    async function boot() {
-      if (state.token) {
-        try {
-          state.user = await apiFetch("/api/auth/me");
-          await enterApp();
-          return;
-        } catch (_) {
-          localStorage.removeItem(TOKEN_KEY);
-          state.token = "";
-        }
-      }
-      showAuth();
-    }
-
-    function showAuth() {
-      if (state.pollTimer) clearInterval(state.pollTimer);
-      document.getElementById("authSection").classList.remove("hidden");
-      document.getElementById("appSection").classList.add("hidden");
-      document.getElementById("headerUserBox").innerHTML = "";
-    }
-
-    document.getElementById("loginForm").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const username = document.getElementById("loginUsername").value;
-      const password = document.getElementById("loginPassword").value;
-      try {
-        const res = await apiFetch("/api/auth/login", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ username, password }),
-        });
-        state.token = res.token;
-        state.user = res.user;
-        localStorage.setItem(TOKEN_KEY, state.token);
-        document.getElementById("loginError").className = "toast";
-        await enterApp();
-      } catch (err) {
-        showToast("loginError", err.message, true);
-      }
-    });
-
-    async function logout() {
-      try { await apiFetch("/api/auth/logout", { method: "POST" }); } catch (_) {}
-      localStorage.removeItem(TOKEN_KEY);
-      state.token = "";
-      state.user = null;
-      showAuth();
-    }
-
-    async function enterApp() {
-      document.getElementById("authSection").classList.add("hidden");
-      document.getElementById("appSection").classList.remove("hidden");
-
-      const isStaff = state.user.role === "staff";
-      document.getElementById("headerUserBox").innerHTML = `
-        <span class="role-badge ${isStaff ? "staff" : ""}">${state.user.display_name}</span>
-        <button class="btn btn-ghost btn-sm" onclick="logout()">Выйти</button>
-      `;
-
-      document.getElementById("staffPanel").classList.toggle("hidden", !isStaff);
-
-      try {
-        const h = await apiFetch("/api/health");
-        document.getElementById("privacyBanner").textContent =
-          "Детектор: " + h.detector + " · " + h.privacy;
-      } catch (_) {}
-
-      state.campuses = await apiFetch("/api/campuses");
-      renderCampusPills();
-      await refreshCanteens(true);
-
-      if (state.pollTimer) clearInterval(state.pollTimer);
-      state.pollTimer = setInterval(() => refreshCanteens(false), 3000);
-    }
-
-    function renderCampusPills() {
-      const box = document.getElementById("campusPills");
-      const allBtn = `<button class="pill ${state.selectedCampus === "" ? "active" : ""}" onclick="selectCampus('')">Все корпуса</button>`;
-      const items = state.campuses.map(c =>
-        `<button class="pill ${state.selectedCampus === c.id ? "active" : ""}" onclick="selectCampus('${c.id}')">${c.code}</button>`
-      ).join("");
-      box.innerHTML = allBtn + items;
-    }
-
-    async function selectCampus(id) {
-      state.selectedCampus = id;
-      renderCampusPills();
-      await refreshCanteens(false);
-    }
-
-    async function refreshCanteens(syncStaffSelect) {
-      const url = state.selectedCampus
-        ? "/api/canteens?campus_id=" + encodeURIComponent(state.selectedCampus)
-        : "/api/canteens";
-      try {
-        const items = await apiFetch(url);
-        state.canteens = items;
-        renderCanteens();
-        if (syncStaffSelect && state.user && state.user.role === "staff") {
-          const allItems = state.selectedCampus ? await apiFetch("/api/canteens") : items;
-          const sel = document.getElementById("staffCanteenSelect");
-          const prev = sel.value;
-          sel.innerHTML = allItems.map(c =>
-            `<option value="${c.id}">[${c.campus_code}] ${c.name} (${c.capacity} мест)</option>`
-          ).join("");
-          if (prev) sel.value = prev;
-        }
-        const nowStr = new Date().toLocaleTimeString("ru-RU");
-        document.getElementById("refreshStatus").textContent = "Обновлено в " + nowStr;
-      } catch (err) {
-        document.getElementById("refreshStatus").textContent = "Нет связи с сервером";
-      }
-    }
-
-    function renderCanteens() {
-      const grid = document.getElementById("canteenGrid");
-      if (!state.canteens.length) {
-        grid.innerHTML = `<div class="card">В этом корпусе пока нет точек питания.</div>`;
-        return;
-      }
-      grid.innerHTML = state.canteens.map(c => `
-        <article class="card">
-          <div class="card-top">
-            <div>
-              <div class="card-title">
-                ${escapeHtml(c.name)}
-                ${c.stream_active ? '<span class="live-tag">LIVE</span>' : ''}
-              </div>
-              <div class="card-loc">${escapeHtml(c.campus_code)} · ${escapeHtml(c.location_hint)}</div>
-            </div>
-            <span class="badge ${c.status}">${escapeHtml(c.status_label)}</span>
-          </div>
-
-          <div class="stats-row">
-            <div class="big-free">${c.free} <small>свободно</small></div>
-            <div class="occ-meta">Занято <b>${c.occupied}</b> из ${c.capacity} (${c.occupancy_pct}%)</div>
-          </div>
-
-          <div class="bar-track">
-            <div class="bar-fill ${c.status}" style="width:${Math.min(100, c.occupancy_pct)}%"></div>
-          </div>
-
-          <div class="card-foot">
-            <span>Обновлено: ${c.updated_at.slice(11, 19)}</span>
-            <button class="btn btn-outline btn-sm" onclick="openForecast(${c.id})">Когда людно →</button>
-          </div>
-        </article>
-      `).join("");
-    }
-
-    async function openForecast(canteenId) {
-      state.forecastCanteenId = canteenId;
-      document.getElementById("forecastPanel").classList.remove("hidden");
-      renderDayTabs();
-      await loadForecast();
-      document.getElementById("forecastPanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
-    }
-
-    function closeForecast() {
-      state.forecastCanteenId = null;
-      document.getElementById("forecastPanel").classList.add("hidden");
-    }
-
-    function renderDayTabs() {
-      document.getElementById("dayTabs").innerHTML = DAYS.map((d, idx) =>
-        `<button class="day-tab ${state.forecastDay === idx ? "active" : ""}" onclick="pickForecastDay(${idx})">${d}</button>`
-      ).join("");
-    }
-
-    async function pickForecastDay(dayIdx) {
-      state.forecastDay = dayIdx;
-      renderDayTabs();
-      await loadForecast();
-    }
-
-    async function loadForecast() {
-      if (!state.forecastCanteenId) return;
-      const body = document.getElementById("forecastBody");
-      body.innerHTML = "<p style='color:var(--muted);font-size:13px;'>Загружаем статистику...</p>";
-      try {
-        const f = await apiFetch(`/api/canteens/${state.forecastCanteenId}/forecast?day_of_week=${state.forecastDay}`);
-        document.getElementById("forecastTitle").textContent = `Когда людно · ${f.canteen_name} (${f.day_name})`;
-
-        if (!f.has_enough_data) {
-          body.innerHTML = `<div class="empty-forecast">${escapeHtml(f.message)}</div>`;
-          return;
-        }
-
-        const barsHtml = f.hours.map(h => {
-          const hPx = Math.max(8, Math.round(h.avg_pct * 1.15));
-          const cls = `${h.status} ${h.is_peak ? "is-peak" : ""} ${h.is_quiet_recommended ? "is-quiet" : ""}`;
-          return `
-            <div class="chart-col" title="${h.label}: ~${h.avg_occupied} чел. (${h.avg_pct}%), замеров: ${h.samples}">
-              <div class="chart-pct">${Math.round(h.avg_pct)}%</div>
-              <div class="chart-bar ${cls}" style="height:${hPx}px"></div>
-              <div class="chart-lbl">${h.hour}</div>
-            </div>
-          `;
-        }).join("");
-
-        body.innerHTML = `
-          <div class="forecast-highlights">
-            <div class="hl-box peak">Пик нагрузки<b>${f.peak_label} (~${f.peak_pct}%)</b></div>
-            <div class="hl-box quiet">Ближайшее «тихое» окно<b>${f.quiet_label} (~${f.quiet_pct}%)</b></div>
-          </div>
-          <div class="chart">${barsHtml}</div>
-          <p style="font-size:11.5px;color:var(--muted);margin-top:8px;">
-            Построено по ${f.total_samples} обезличенным замерам за ${f.day_name.toLowerCase()}.
-          </p>
-        `;
-      } catch (err) {
-        body.innerHTML = `<div class="empty-forecast">${escapeHtml(err.message)}</div>`;
-      }
-    }
-
-    // Staff actions
-    function selectedStaffCanteen() {
-      return Number(document.getElementById("staffCanteenSelect").value);
-    }
-
-    async function startStream(mode) {
-      const id = selectedStaffCanteen();
-      const camera_source = mode === "camera" ? document.getElementById("cameraSrcInput").value : null;
-      try {
-        const res = await apiFetch(`/api/canteens/${id}/stream/start`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ mode, camera_source }),
-        });
-        showToast("staffToast", `Поток запущен (${res.stream}). Данные обновляются каждые 3 сек.`);
-        await refreshCanteens(false);
-      } catch (err) {
-        showToast("staffToast", err.message, true);
-      }
-    }
-
-    async function stopStream() {
-      const id = selectedStaffCanteen();
-      try {
-        await apiFetch(`/api/canteens/${id}/stream/stop`, { method: "POST" });
-        showToast("staffToast", "Фоновый поток остановлен.");
-        await refreshCanteens(false);
-      } catch (err) {
-        showToast("staffToast", err.message, true);
-      }
-    }
-
-    async function uploadMedia() {
-      const id = selectedStaffCanteen();
-      const input = document.getElementById("mediaFileInput");
-      if (!input.files || !input.files.length) {
-        showToast("staffToast", "Выберите фото или видео перед отправкой.", true);
-        return;
-      }
-      const fd = new FormData();
-      fd.append("file", input.files[0]);
-      try {
-        showToast("staffToast", "Анализируем кадры в памяти...");
-        const res = await apiFetch(`/api/canteens/${id}/count/media`, { method: "POST", body: fd });
-        showToast(
-          "staffToast",
-          `Детектор ${res.detector_used}: кадров ${res.frames_processed}, найдено ${res.raw_detected_people} чел., записано ${res.clamped_occupied}/${res.capacity} (${res.status_label}). ${res.privacy_note}`
-        );
-        await refreshCanteens(false);
-        if (state.forecastCanteenId === id) await loadForecast();
-      } catch (err) {
-        showToast("staffToast", err.message, true);
-      }
-    }
-
-    async function sendManualCount() {
-      const id = selectedStaffCanteen();
-      const val = document.getElementById("manualCountInput").value;
-      if (val === "") {
-        showToast("staffToast", "Введите число людей.", true);
-        return;
-      }
-      try {
-        const res = await apiFetch(`/api/canteens/${id}/count/manual`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ detected_people: Number(val), source: "manual_test" }),
-        });
-        showToast(
-          "staffToast",
-          `Обновлено: введено ${res.raw_detected_people}, с учётом границ записано ${res.clamped_occupied}/${res.capacity} (свободно ${res.free}).`
-        );
-        await refreshCanteens(false);
-        if (state.forecastCanteenId === id) await loadForecast();
-      } catch (err) {
-        showToast("staffToast", err.message, true);
-      }
-    }
-
-    async function updateCapacity() {
-      const id = selectedStaffCanteen();
-      const val = document.getElementById("capacityInput").value;
-      if (val === "") {
-        showToast("staffToast", "Введите новую вместимость (1..2000).", true);
-        return;
-      }
-      try {
-        const res = await apiFetch(`/api/canteens/${id}/capacity`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ capacity: Number(val) }),
-        });
-        showToast("staffToast", `Вместимость «${res.name}» обновлена: ${res.capacity} мест (занято ${res.occupied}).`);
-        await refreshCanteens(true);
-      } catch (err) {
-        showToast("staffToast", err.message, true);
-      }
-    }
-
-    function escapeHtml(s) {
-      return String(s).replace(/[&<>"']/g, m => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[m]));
-    }
-
-    boot();
-  </script>
+  <dialog id="cameraDialog" aria-labelledby="cameraTitle">
+    <div class="dialogHead">
+      <h2 id="cameraTitle">Тест камеры</h2>
+      <button type="button" class="close" id="cameraClose" aria-label="Закрыть и выключить камеру"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"></use></svg></button>
+    </div>
+    <div id="cameraStage">
+      <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#camera"></use></svg>
+      <video id="cameraVideo" autoplay muted playsinline hidden></video>
+      <canvas id="cameraStill" role="img" aria-label="Обработанный кадр" hidden></canvas>
+      <svg id="cameraBoxes" aria-hidden="true"></svg>
+    </div>
+    <div class="cameraResult">
+      <strong>Людей в кадре</strong><output id="cameraCount">—</output>
+    </div>
+    <p id="cameraStatus" role="status"></p>
+    <div class="cameraActions">
+      <button type="button" class="btn primary" id="cameraToggle">Запустить</button>
+      <button type="button" class="btn square" id="cameraFlip" aria-label="Сменить камеру" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#flip"></use></svg></button>
+      <label class="btn uploadPhoto"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#image"></use></svg>Выбрать фото<input id="cameraFile" type="file" accept="image/*"></label>
+    </div>
+    <p class="hint">Кадры обрабатываются на этом компьютере и не сохраняются. Тест не меняет статистику столовых.</p>
+  </dialog>
 </body>
 </html>

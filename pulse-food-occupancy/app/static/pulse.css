@@ -1,0 +1,283 @@
+@font-face {
+  font-family: Onest;
+  src: url('/static/assets/onest.woff2') format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: dark;
+  --page: #1d1d1d;
+  --surface: #141414;
+  --raised: #1f1f1f;
+  --line: #303030;
+  --border: #424242;
+  --text: rgb(255 255 255 / 85%);
+  --muted: #a1a1a1;
+  --primary: #1668dc;
+  --blue: #4096ff;
+  --link: #69b1ff;
+  --green: #63d18b;
+  --gray: #bfbfbf;
+  --red: #ff7875;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0; background: var(--page); color: var(--text); font: 400 14px/22px Onest, "Segoe UI", sans-serif }
+body:has(dialog[open]) { overflow: hidden }
+h1, h2, h3, p { margin: 0 }
+h1, h2, h3, strong, b { font-weight: 600 }
+h1, h2, h3 { font-size: 16px; line-height: 24px }
+a { color: inherit; text-decoration: none }
+button, input, select { font: inherit; color: inherit }
+button { border: 0; padding: 0; background: none; text-align: inherit }
+button, summary, select, .btn { cursor: pointer; -webkit-tap-highlight-color: transparent }
+button:disabled, input:disabled { opacity: .48; cursor: default }
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible,
+.uploadPhoto:focus-within { outline: 2px solid var(--link); outline-offset: 3px }
+.icon { width: 1.15em; height: 1.15em; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; flex-shrink: 0 }
+.wrap { width: min(1120px, calc(100% - 48px)); margin-inline: auto }
+
+/* Оболочка сервиса */
+.shell, .surface { background: var(--surface) }
+.nav, .nav > * { display: flex; align-items: center }
+.nav { height: 64px; color: #fff; font-weight: 600 }
+.nav > * { gap: 10px; height: 100%; padding: 0 16px; white-space: nowrap }
+.nav .icon { width: 14px; height: 14px }
+.nav .brand { font-size: 20px; color: var(--text); margin-right: 56px; padding: 0; gap: 12px }
+.brand img { width: 32px; height: 32px; object-fit: contain }
+.nav .selected { background: var(--primary) }
+.nav .scanner { display: none }
+.nav .profile { margin-left: auto; gap: 6px; padding-right: 0; color: var(--link) }
+.breadcrumb { display: flex; align-items: center; height: 54px }
+.breadcrumb:has(span:not([hidden])) a { color: var(--muted) }
+.breadcrumb span:before { content: "/"; margin: 0 6px; color: #777 }
+.surface { padding: 24px; border-radius: 8px; margin-bottom: 64px; min-height: calc(100dvh - 182px) }
+.pageHeading { display: flex; align-items: center; height: 32px; font-size: 20px; margin-bottom: 16px }
+.tiles { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 20px }
+.foodTile {
+  position: relative; overflow: hidden; display: flex; align-items: flex-end;
+  height: 128px; padding: 16px; border-radius: 16px;
+  background: linear-gradient(180deg, var(--blue), #0c4ca8);
+  color: #fff; font-size: 16px; font-weight: 500;
+}
+.foodTile span { position: relative; text-shadow: 0 1px 3px #001d4d66 }
+.foodTile .icon { position: absolute; width: 20px; height: 20px; top: 16px; right: 16px }
+.foodTile .icon:first-child { width: 128px; height: 128px; top: 27px; left: -20px; opacity: .23; stroke-width: 1.75 }
+.foodTile:active { filter: brightness(.92) }
+
+/* Питание */
+.foodTitle, .tools, .btn, .close, .back, .inline, .dialogHead, .cameraResult, .cameraActions { display: flex; align-items: center }
+.toolbar { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 16px }
+.foodTitle { gap: 10px }
+.toolbar h1 { font-size: 14px; line-height: 22px }
+.back { padding-block: 8px }
+.tools { grid-area: 1 / -2; justify-self: end; gap: 8px }
+.btn, .close { justify-content: center; gap: 8px; white-space: nowrap; border-radius: 6px; min-height: 32px; padding: 4px 15px }
+.btn { border: 1px solid var(--border); background: var(--surface) }
+.square, .close { width: 32px; padding: 0 }
+.square .icon, .close .icon { width: 18px; height: 18px }
+.btn.primary { color: white; border-color: var(--primary); background: var(--primary) }
+.link { color: var(--link); text-align: center }
+#campusPicker { position: relative; justify-self: center; min-width: 0; max-width: 100% }
+#changeCampus { max-width: 100% }
+#campusShort { display: none }
+#campusAddress, #campusShort { overflow: hidden; text-overflow: ellipsis }
+#changeCampus .icon { width: 14px; height: 14px; transform: rotate(90deg) }
+#campusOptions {
+  position: absolute; top: calc(100% + 2px); left: 50%; transform: translateX(-50%); z-index: 2;
+  width: max-content; min-width: 100%; max-width: calc(100vw - 32px); padding: 4px;
+  background: var(--raised); border: 1px solid var(--border); border-radius: 10px;
+  text-align: left; overflow-wrap: anywhere;
+  box-shadow: 0 6px 16px #0004; max-height: min(320px, 45dvh); overflow-y: auto;
+}
+#campusOptions button { display: block; width: 100%; padding: 5px 12px; border-radius: 6px }
+#campusOptions button:focus-visible { outline-offset: -2px }
+#campusOptions button[aria-checked=true] { background: #15325b; color: var(--link) }
+#campusOptions button[aria-checked=false]:active { background: var(--line) }
+.segmented { display: flex; background: #242424; padding: 3px; border-radius: 7px; gap: 2px }
+.segmented button { padding: 4px 14px; text-align: center; color: #b7b7b7; border-radius: 5px; font-weight: 500; white-space: nowrap }
+.segmented button[aria-pressed=true] { color: white; background: var(--primary); box-shadow: 0 1px 4px #0003 }
+
+/* Ползунок и оба экрана следуют за одним жестом от 0 до 1. */
+#campusContent { --position: 0; touch-action: pan-y pinch-zoom }
+#campusContent:has(#orderTab[aria-current=location]) { --position: 1 }
+#foodSections {
+  position: relative; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: 16px; padding: 2px; background: #000; border-radius: 8px; user-select: none;
+}
+#foodSections::before {
+  content: ""; position: absolute; inset: 2px auto 2px 2px; width: calc(50% - 2px);
+  border-radius: 6px; background: var(--raised); transform: translateX(calc(var(--position) * 100%));
+}
+#foodSections a {
+  position: relative; padding: 7px 4px; text-align: center; font-weight: 500;
+  color: var(--muted); border-radius: 6px; -webkit-tap-highlight-color: transparent;
+}
+#foodSections a[aria-current=location] { color: var(--text) }
+#foodPages { position: relative; overflow: clip; min-height: max(280px, 100dvh - 320px) }
+#foodPages > section { transform: translateX(calc((var(--page-index, 0) - var(--position)) * 100%)) }
+#foodPages > section[inert] { position: absolute; inset: 0 0 auto }
+#orderPanel { --page-index: 1 }
+#foodPages .place:focus-visible { outline-offset: -2px }
+#campusContent.swiping { user-select: none; cursor: grabbing }
+.layout { display: grid; grid-template-columns: 1fr 1fr; gap: 28px }
+.layout > * { min-width: 0 }
+.divider { display: flex; align-items: center; gap: 16px; margin: 24px 0 16px; font-weight: 500 }
+.divider:before, .divider:after { content: ""; height: 1px; background: #ffffff14 }
+.divider:before { width: 4% }
+.divider:after { flex: 1 }
+#places { display: grid; gap: 12px }
+.place, #forecastSide #forecast { padding: 16px; border: 1px solid var(--line); border-radius: 10px }
+.place { width: 100%; min-width: 0; display: grid; gap: 12px; text-align: left }
+.placeHead, .placeFoot, .forecastLink { display: flex; align-items: center }
+.placeHead { gap: 12px; align-items: flex-start }
+.placeText { flex: 1; min-width: 0; overflow-wrap: anywhere }
+.placeText strong { font-size: 15px }
+.placeText small { font-size: 13px; color: var(--muted); display: block; line-height: 20px; margin-top: 2px }
+.free, .moderate { --status: var(--green) }
+.busy { --status: var(--red) }
+.badge { color: var(--status); font-size: 12px; line-height: 20px; border-radius: 4px; background: color-mix(in srgb,var(--status) 11%,transparent); padding: 0 7px }
+.track { display: block; background: #303030; height: 6px; border-radius: 4px; overflow: hidden }
+.track i { display: block; background: var(--status); height: 100%; border-radius: inherit }
+.placeFoot { justify-content: space-between; gap: 6px; flex-wrap: wrap; color: var(--gray); font-size: 13px; line-height: 18px }
+.forecastLink { margin-left: auto; color: var(--link); gap: 4px; font-weight: 500 }
+.forecastLink .icon:last-child { width: 13px }
+#forecastSide { position: sticky; top: 0; align-self: start }
+#days { margin: 16px 0 24px }
+#days button { flex: 1; padding-inline: 0 }
+#placeName { overflow-wrap: anywhere }
+.chart { display: flex; align-items: stretch; position: relative; height: 202px; padding: 8px 0 22px }
+.chart:before { content: ""; position: absolute; inset: 8px 0 22px; background: linear-gradient(0deg,#ffffff12 1px,transparent 1px) 0 100%/100% 25%; border-top: 1px solid #ffffff12 }
+.column { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: end; align-items: center; position: relative; font-size: 12px; font-variant-numeric: tabular-nums }
+.column span { line-height: 20px; font-weight: 500 }
+.column i { display: block; min-height: 2px; background: var(--blue); width: 65%; max-width: 38px; border-radius: 4px 4px 0 0 }
+.column.peak i { background: var(--red) }
+.column.quiet i { background: var(--green) }
+.column small { position: absolute; top: 100%; font-size: inherit; line-height: 26px; color: var(--muted) }
+.peak { color: var(--red) }
+.quiet { color: var(--green) }
+#stats p, .hint, #cameraStatus, .staffInfo { color: var(--muted); line-height: 20px }
+#stats p { font-size: 13px; margin-top: 16px }
+#stats .empty { margin: 32px 0; text-align: center }
+.empty .icon { display: block; margin: 0 auto 16px; width: 32px; height: 32px }
+
+/* Диалоги профиля, прогноза и проверки */
+dialog { background: var(--raised); border: 1px solid var(--line); padding: 22px 24px; border-radius: 12px; width: min(520px,calc(100% - 32px)); max-width: none; max-height: 90dvh; color: inherit; box-shadow: 0 12px 48px #0006; overscroll-behavior: contain }
+dialog::backdrop { background: #0009 }
+.dialogHead { justify-content: space-between; gap: 16px; margin: -4px -6px 16px 0 }
+.dialogHead h2 { font-size: 18px }
+.close { color: #aaa }
+#forecastDialog #placeName { font-size: 14px; color: #c0c0c0 }
+#accountDialog { width: min(408px,calc(100% - 32px)) }
+#staffLogin { margin-top: 16px }
+#staffLogin summary { cursor: pointer; color: var(--link) }
+#login { display: grid; gap: 14px; padding-top: 16px }
+#login input { display: block; margin-top: 4px; font-size: 16px }
+#freeSeats { font-size: 13px; margin-top: 4px }
+.block { width: 100%; margin-top: 16px }
+.notice, #staffMessage { margin-top: 16px; border-radius: 6px; padding: 10px 12px; background: #163424; color: #95deaa; overflow-wrap: anywhere }
+.notice, #staffMessage.error { color: #ffaaa6; background: #421c1d }
+#operator, #cameraDialog { width: min(600px,calc(100% - 32px)) }
+select, input:not([type=file]) { border: 1px solid var(--border); border-radius: 6px; background: var(--surface); width: 100%; min-width: 0; padding: 6px 10px }
+#operator label { display: block; margin-bottom: 6px }
+.fields { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 20px }
+.staffInfo { font-size: 13px; margin-top: 6px }
+#operator .divider { margin-bottom: 10px }
+.inline, .cameraActions { gap: 8px }
+.hint + .inline { margin: 14px 0 }
+details { border-top: 1px solid #ffffff15; padding: 12px 0 }
+details:last-of-type { padding-bottom: 0 }
+summary { color: var(--link) }
+details form { margin-top: 12px }
+#media { display: block; width: 100%; margin-bottom: 10px }
+#cameraStage { position: relative; display: grid; place-items: center; background: #101010; aspect-ratio: 16/9; width: 100%; max-height: 48dvh; border-radius: 8px; overflow: hidden }
+#cameraStage > .icon { width: 48px; height: 48px; color: #555 }
+#cameraVideo, #cameraStill, #cameraBoxes { width: 100%; height: 100%; position: absolute; inset: 0; object-fit: contain }
+.cameraResult { gap: 12px; margin-top: 16px; font-size: 16px }
+#cameraCount { font-size: 24px; color: var(--link); font-weight: 600; line-height: 28px }
+#cameraStatus { margin-top: 6px }
+.cameraActions { margin: 18px 0 14px; flex-wrap: wrap }
+.cameraActions .btn { height: 38px }
+.cameraActions .btn:not(.square) { flex: 1 }
+.uploadPhoto { position: relative; overflow: hidden }
+#cameraFile { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100% }
+#cameraDialog .hint { font-size: 13px }
+
+@media (hover:hover) {
+  #campusOptions button[aria-checked=false]:hover { background: var(--line) }
+  .nav a:not(.selected):hover, .nav button:hover, .link:hover, .back:hover, .breadcrumb a:hover, summary:hover { color: #80b8ff }
+  .foodTile:hover { filter: brightness(1.07) }
+  .btn:not(:disabled):hover { border-color: var(--blue) }
+  .place:hover { border-color: #505050 }
+  .btn.primary:hover { background: #176ede }
+  #foodSections a:hover { color: #fff }
+  .close:hover, .segmented button[aria-pressed=false]:hover { color: #fff; background: #ffffff10 }
+}
+@media (min-width: 992px) {
+  .place[aria-current=true] { background: var(--raised); border-color: #505050 }
+}
+@media (max-width: 991px) {
+  body { background: var(--surface) }
+  .wrap { width: 100% }
+  .breadcrumb, .nav .brand, .nav span, #forecastSide { display: none }
+  .shell { position: fixed; inset: auto 0 0; z-index: 3; border-top: 1px solid #ffffff14; padding-bottom: env(safe-area-inset-bottom); border-radius: 8px 8px 0 0 }
+  .nav { height: 71px }
+  .nav > *, .nav .profile { flex: 1; margin: 0; padding: 0; justify-content: center; color: rgb(255 255 255 / 45%) }
+  .nav .icon { width: 24px; height: 24px }
+  .nav .selected { background: none; color: var(--blue) }
+  .nav .scanner { display: flex }
+  .nav .scanner .icon { box-sizing: content-box; padding: 18px; color: white; background: var(--primary); border-radius: 50%; transform: translateY(-13px); box-shadow: 0 0 0 7px var(--surface), 0 0 0 8px #ffffff0c }
+  .surface { padding: max(16px,env(safe-area-inset-top)) 16px calc(110px + env(safe-area-inset-bottom)); margin: 0; min-height: 100dvh }
+  .pageHeading { font-size: 16px }
+  .foodTile { font-size: 14px }
+  .layout { grid-template-columns: 1fr }
+  .divider { gap: 12px }
+  .divider:before { width: 2% }
+  .place { padding: 14px }
+  .placeHead { gap: 10px }
+  .placeText strong { font-size: 14px }
+  .placeText small { font-size: 12px; line-height: 18px }
+  .place:active { background: #ffffff08 }
+}
+@media (pointer: coarse) {
+  #campusOptions button { min-height: 44px }
+}
+@media (max-width: 575px) {
+  .tiles { grid-template-columns: repeat(2,minmax(0,1fr)) }
+  .toolbar { grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px }
+  #foodSections a { padding-block: 9px }
+  .place { padding: 12px; gap: 10px }
+  .placeFoot { font-size: 12px }
+  .badge { padding-inline: 5px }
+  .divider { font-size: 14px }
+  dialog { padding: 18px 16px }
+  #days { margin: 14px 0 20px }
+  .column { font-size: 10px }
+  .fields { grid-template-columns: 1fr; gap: 12px }
+  .btn { padding-inline: 10px }
+  .square { padding-inline: 0 }
+  #operator input:not([type=file]) { font-size: 16px }
+}
+@media (max-width: 511px) {
+  .toolbar, .foodTitle, .tools { gap: 5px }
+  .toolbar .btn:not(.square) { padding-inline: 5px; gap: 4px }
+  #campusAddress { display: none }
+  #campusShort { display: block }
+}
+@media (max-width: 374px) {
+  #cameraTest span { display: none }
+  #cameraTest { width: 32px }
+}
+@media (max-width: 359px) {
+  .placeFoot { gap: 4px }
+  .placeHead { gap: 6px }
+  .placeText strong { font-size: 13px }
+  .cameraActions .btn { padding-inline: 8px; gap: 4px; font-size: 13px }
+}
+@media (prefers-reduced-motion: no-preference) {
+  #campusContent:not(.swiping) #foodSections::before,
+  #campusContent:not(.swiping) #foodPages > section { transition: transform .24s cubic-bezier(.22,.7,.25,1) }
+  #foodSections a { transition: color .16s }
+  button, .btn, .foodTile, .track i { transition: background-color .16s, color .16s, border-color .16s, filter .16s, width .22s }
+}
