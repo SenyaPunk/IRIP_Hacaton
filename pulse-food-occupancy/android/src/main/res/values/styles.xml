@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="surface">#141414</color>
+    <color name="pulse">#1668DC</color>
+    <color name="link">#69B1FF</color>
+    <style name="Theme.PulseFood" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/surface</item>
+        <item name="android:statusBarColor">@color/surface</item>
+        <item name="android:navigationBarColor">@color/surface</item>
+        <item name="android:colorAccent">@color/link</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

@@ -54,23 +54,23 @@ def update_cafe(cafe_id: str, body: CafeSettingsIn,
     now = clock.now()
     db.execute(text("UPDATE cafes SET preorder_share = :share WHERE id = :id"),
                {"share": body.preorder_share, "id": cafe_id})
-    recalc_future_windows(db, cafe_id, lane_cap(body.preorder_share, busy), now)   # при длинной очереди — на 1 меньше
+    recalc_future_windows(db, cafe_id, lane_cap(body.preorder_share, busy), now)   # при длинной очереди - на 1 меньше
     db.commit()
     return next(cafe for cafe in cafes_view(db, now) if cafe["id"] == cafe_id)
 
 
 class CancelIn(BaseModel):
-    reason: str = Field(min_length=3, max_length=200)      # «кафе закрылось раньше» — студент увидит её в push
+    reason: str = Field(min_length=3, max_length=200)      # «кафе закрылось раньше» - студент увидит её в push
 
 
 class CompensationIn(BaseModel):
-    item_id: int | None = None                  # позиция, которой не было в пакете; пусто — весь заказ
-    qty: int | None = Field(default=None, ge=1)  # сколько порций этой позиции; пусто — все
+    item_id: int | None = None                  # позиция, которой не было в пакете; пусто - весь заказ
+    qty: int | None = Field(default=None, ge=1)  # сколько порций этой позиции; пусто - все
     reason: str = Field(min_length=3, max_length=200)
 
 
 def own_order(db: Session, user: TokenUser, order_id: int):
-    """Строка заказа своего кафе — под блокировкой: отмены и возвраты одного заказа идут по очереди."""
+    """Строка заказа своего кафе - под блокировкой: отмены и возвраты одного заказа идут по очереди."""
     order = lock_order(db, order_id)
     if order is None:
         raise AppError("not_found", "Заказ не найден")
@@ -96,7 +96,7 @@ def cancel_cafe_order(order_id: int, body: CancelIn, request: Request,
 def refund_after_issue(order_id: int, body: CompensationIn, request: Request,
                        user: TokenUser = Depends(require_role("cafe_admin")),
                        db: Session = Depends(get_db)) -> JSONResponse:
-    """Возврат по жалобе после выдачи: компенсация за позицию или за весь заказ, деньги — обычной сверкой."""
+    """Возврат по жалобе после выдачи: компенсация за позицию или за весь заказ, деньги - обычной сверкой."""
     reason = " ".join(body.reason.split())
     idem = idempotency.begin(db, request, user.id, body.model_dump(mode="json") | {"order_id": order_id})
     if idem.replay is not None:
@@ -130,7 +130,7 @@ def misissued(order_id: int, request: Request, user: TokenUser = Depends(require
 
 @router.get("/tasks")
 def get_tasks(user: TokenUser = Depends(require_role("cafe_admin")), db: Session = Depends(get_db)) -> dict:
-    """Экран задач кафе: два отказа банка, второй платёж, «Пакет выдан по ошибке» — открытые задачи."""
+    """Экран задач кафе: два отказа банка, второй платёж, «Пакет выдан по ошибке» - открытые задачи."""
     rows = db.execute(
         text("""
             SELECT t.id, t.kind, t.order_id, o.number, t.amount_rub, t.reason, t.created_at
@@ -147,7 +147,7 @@ def get_tasks(user: TokenUser = Depends(require_role("cafe_admin")), db: Session
 
 @router.post("/tasks/{task_id}/done")
 def task_done(task_id: int, user: TokenUser = Depends(require_role("cafe_admin")), db: Session = Depends(get_db)) -> dict:
-    """Задача выполнена: кто и когда — в самой задаче."""
+    """Задача выполнена: кто и когда - в самой задаче."""
     done = db.execute(
         text("""
             UPDATE admin_tasks t SET done_at = :now, done_by = :admin
@@ -164,7 +164,7 @@ def task_done(task_id: int, user: TokenUser = Depends(require_role("cafe_admin")
 
 
 def visible_cafes(db: Session, user: TokenUser) -> list[str]:
-    """Администратор сервиса видит оба кафе, администратор кафе — своё."""
+    """Администратор сервиса видит оба кафе, администратор кафе - своё."""
     if user.role == "service_admin":
         return list(db.execute(text("SELECT id FROM cafes ORDER BY floor DESC")).scalars())
     return [user.cafe_id]
@@ -180,7 +180,7 @@ def get_load(user: TokenUser = Depends(require_role("service_admin", "cafe_admin
 @router.get("/orders/{order_id}/plan")
 def get_order_plan(order_id: int, user: TokenUser = Depends(require_role("service_admin", "cafe_admin")),
                    db: Session = Depends(get_db)) -> dict:
-    """Минуты повара и интервал выдачи заказа — панель их подсвечивает."""
+    """Минуты повара и интервал выдачи заказа - панель их подсвечивает."""
     return order_plan(db, order_id, visible_cafes(db, user))
 
 
@@ -188,7 +188,7 @@ def get_order_plan(order_id: int, user: TokenUser = Depends(require_role("servic
 def find_order(number: int = Query(ge=1), user: TokenUser = Depends(require_role("cafe_admin")),
                db: Session = Depends(get_db)) -> dict:
     """Заказ своего кафе по номеру за сегодня: состав, деньги и что с ним можно сделать на экране задач."""
-    today = clock.now().astimezone(MSK).date()        # день заказа — по Москве, как номер заказа
+    today = clock.now().astimezone(MSK).date()        # день заказа - по Москве, как номер заказа
     order = db.execute(
         text("""
             SELECT o.id, o.number, o.status, o.cafe_id, o.total_rub, o.shelf_code, o.ready_at, o.misissued_at,
@@ -204,15 +204,19 @@ def find_order(number: int = Query(ge=1), user: TokenUser = Depends(require_role
         text("SELECT id, name_snapshot, qty, price_snapshot, state FROM order_items WHERE order_id = :id ORDER BY id"),
         {"id": order.id},
     ).all()
+    money = money_view(db, order.id)
+    # «Вернуть деньги» не предлагаем, когда по жалобам уже вернули всё выданное: повтор всё равно отклонится.
+    issued_rub = sum(i.price_snapshot * i.qty for i in items if i.state == "active")
+    compensated_rub = sum(c["amount_rub"] for c in money["compensations"])
     return {
         "order_id": order.id, "number": order.number, "status": order.status, "total_rub": order.total_rub,
         "shelf_code": order.shelf_code, "pickup_from": order.starts_at.isoformat(),
         "pickup_to": order.ends_at.isoformat(), "misissued": order.misissued_at is not None,
         "items": [{"item_id": i.id, "name": i.name_snapshot, "qty": i.qty, "price_rub": i.price_snapshot,
                    "state": i.state} for i in items],
-        "money": money_view(db, order.id),
+        "money": money,
         "can_cancel": order.status not in ("issued", "cancelled", "expired", "not_picked_up"),
-        "can_refund": order.status == "issued",
+        "can_refund": order.status == "issued" and compensated_rub < issued_rub,
         "can_unready": order.status == "ready",
         "can_mark_misissued": order.status == "ready",
     } | timer_fields()

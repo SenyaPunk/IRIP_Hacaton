@@ -4,12 +4,12 @@
 .fm-title { display: flex; align-items: center; gap: 14px; margin: 24px 0 16px }
 .fm-title .divider { flex: 1; margin: 0 }
 .fm-history { font-size: 13px; font-weight: 500; line-height: 24px }
-.fm-menu .fm-history, .fm-return, .fm-dock, .fm-hours { display: none }
+.fm-menu .fm-history, .fm-return, .fm-dock { display: none }
 .fm-tools, .fm-qty, .fm-between, .fm-dish, .fm-check, .fm-pick, .fm-pauses { display: flex; align-items: center }
 .fm-tools { gap: 10px; margin-bottom: 6px }
 .fm .segmented, .fm .segmented button { flex: 1; min-width: 0 }
 .fm .segmented button { padding-inline: 5px }
-.fm-filter.btn { width: 36px; height: 36px; padding: 0; font-size: 17px }
+.fm-filter.btn { flex: none; width: 36px; height: 36px; padding: 0; font-size: 17px }
 .fm-filter[aria-pressed=true], .fm-filter[aria-expanded=true] { border-color: var(--blue); color: var(--link) }
 .fm-filters { padding: 14px 0; border-bottom: 1px solid var(--line); font-size: 13px }
 .fm-filter-list, .fm-pauses { display: flex; flex-wrap: wrap; gap: 8px 18px }
@@ -30,16 +30,17 @@
 .fm-photo-none .icon { width: 38%; height: 38% }
 .fm-description { flex: 1; min-width: 0; overflow-wrap: anywhere }
 .fm-description .fm-about { color: var(--gray); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden }
-/* Точки питания корпуса: у каждой своё меню, корзина и места выдачи */
-.fm-points { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-bottom: 14px }
-.fm-points button { display: grid; gap: 2px; align-content: start; padding: 10px 12px; text-align: left; border: 1px solid var(--line); border-radius: 8px; min-width: 0 }
+/* Точки питания корпуса: у каждой своё меню, корзина и стойки выдачи */
+.fm-points { display: grid; grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)); gap: 8px; margin-bottom: 14px }
+.fm-points button { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; align-content: start; padding: 10px 12px; text-align: left; border: 1px solid var(--line); border-radius: 8px; min-width: 0; white-space: normal; overflow-wrap: anywhere }
 .fm-points strong { font-size: 14px; font-weight: 600; line-height: 20px }
 .fm-points small { font-size: 12px; line-height: 17px; margin: 0 }
 .fm-points [aria-pressed=true] { border-color: var(--primary); background: #1668dc14 }
 .fm-points [aria-pressed=true] strong { color: var(--link) }
-.fm-groups { flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; border-radius: 7px }
+.fm-groups { flex: 1; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; border-radius: 7px }
 .fm-groups::-webkit-scrollbar { display: none }
-.fm-groups .segmented { min-width: max-content }
+.fm-groups .segmented { width: max-content; min-width: 100%; flex-wrap: nowrap }
+.fm-groups .segmented button { flex: 1 0 auto; min-width: max-content }
 .fm h3 { font-size: 15px; line-height: 21px }
 .fm-description p, .fm small, .fm-empty p, .fm-pauses, .fm-checkout p, .fm-schedule { font-size: 13px; line-height: 19px; color: var(--muted) }
 .fm-description p, .fm small { display: block; margin-top: 2px }
@@ -51,6 +52,8 @@
 .fm-qty span { min-width: 20px; font-variant-numeric: tabular-nums }
 .fm-add { background: #4096ff1a }
 .fm-add button { width: 40px }
+/* Место под «− 1 +» занято и до первого добавления: описание блюда не переносится и список не сдвигается. */
+.fm-slot { flex: none; display: flex; justify-content: flex-end; min-width: 88px }
 @media (hover: hover) {
   .fm-points button[aria-pressed=false]:hover { border-color: var(--border); background: var(--raised) }
   .fm-qty button:not(:disabled):hover { background: #4096ff24 }
@@ -69,12 +72,20 @@
 .fm-nearest time { color: var(--green) }
 .fm-line:first-child { padding-top: 0 }
 .fm-lines { margin-bottom: 18px }
+@media (min-width: 992px) {
+  .fm-lines { max-height: 42dvh; overflow-y: auto; scrollbar-width: thin }
+}
+.fm-sum { min-height: 19px }
+.fm-cart .segmented + .segmented { margin-top: 8px }
+/* Общий список для времени выдачи и способа оплаты */
 .order-select, .order-options button {
   display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 12px;
   text-align: left; font-size: 14px; line-height: 20px; font-variant-numeric: tabular-nums;
   border-radius: 6px; color: var(--text); overflow-wrap: anywhere;
 }
-.order-select { border: 1px solid var(--border); background: var(--surface); justify-content: space-between }
+.order-select { border: 1px solid var(--border); background: var(--surface); justify-content: space-between; transition: border-color .15s ease }
+/* Рамка как у выбора корпуса: синяя под курсором и при открытом списке, с клавиатуры - ровная подсветка. */
+.order-select:focus-visible { outline: none; border-color: var(--blue); box-shadow: 0 0 0 2px #1668dc59 }
 .order-select::after {
   content: ''; width: 7px; height: 7px; flex-shrink: 0; margin: -3px 4px 0;
   border: solid var(--gray); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
@@ -105,6 +116,11 @@
 .fm-schedule select { color: var(--text); font-size: 14px }
 .fm-schedule .fm-check, .fm-pauses { margin-top: 8px }
 .fm-offers:not(:empty) { margin-top: 18px }
+/* Пересчёт: прежние варианты на месте, бледнеют, только если расчёт идёт дольше 0,2 с. */
+.fm-offers, .fm-checkout { transition: opacity .15s }
+.fm-offers[aria-busy=true], .fm-checkout[aria-busy=true] { opacity: .6; transition-delay: .2s }
+.fm-checkout .btn[aria-disabled=true] { cursor: progress }
+.fm-schedule .order-select:disabled { opacity: 1; cursor: progress }
 .fm-offers h3 { margin-bottom: 8px }
 .fm-pick { gap: 10px; border: 1px solid var(--line); padding: 10px; border-radius: 8px; cursor: pointer }
 .fm-pick + .fm-pick { margin-top: 7px }
@@ -120,29 +136,31 @@
 @media (max-width: 991px) {
   .fm-grid { display: block }
   .fm-menu .fm-history { display: block }
-  .fm-hours:not(:empty) { display: block; margin-bottom: 12px }
   .fm-cart { position: static }
   .fm:not(.fm-in-cart) .fm-cart, .fm-in-cart .fm-menu { display: none }
   .fm-return { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 12px }
-  .fm-dock { display: block; position: sticky; bottom: calc(94px + env(safe-area-inset-bottom)); padding: 10px 0 6px; background: var(--surface) }
+  .fm-dock { display: block; position: sticky; bottom: 0; padding: 10px 0 28px; background: var(--surface) }
   .fm-dock .btn { min-height: 44px; width: 100%; font-weight: 500 }
   .fm-qty button { height: 38px; width: 38px }
+  .fm-slot { min-width: 96px }
 }
 @media (max-width: 575px) {
   .fm-title { margin: 20px 0 12px }
   .fm-dish { gap: 11px; padding: 12px 0 }
   .fm-photo { width: 68px }
   .fm-description p { font-size: 12px; line-height: 17px }
+  .fm-description .fm-about { display: block; -webkit-line-clamp: unset; overflow: visible }
   .fm-description strong { margin-top: 4px }
   .fm h3, .fm-description strong { font-size: 14px }
   .fm-tools { gap: 7px; margin-bottom: 4px }
   .fm-tools .segmented button { font-size: 13px; padding-inline: 10px }
-  .fm-points { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px }
+  .fm-points { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px }
   .fm-points button { padding: 8px }
   .fm-points strong { font-size: 13px; line-height: 18px }
   .fm-points small { font-size: 11px; line-height: 15px }
   .fm-box { padding: 12px }
   .fm-qty button { width: 34px; height: 36px }
+  .fm-slot { min-width: 88px }
 }
 @media (max-width: 374px) {
   .fm-photo { width: 54px }

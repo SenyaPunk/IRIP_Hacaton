@@ -6,8 +6,11 @@
 .os-controls, .os-tabs, .os-actions, .os-row, .os-inline,
 .os-card header, .os-board header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
 .os-controls { margin: 20px 0 8px; gap: 16px }
-.os-controls select { max-width: 100%; width: auto; text-overflow: ellipsis }
-.os-controls select:disabled { opacity: 1; cursor: default }
+.os-cafe { display: inline-flex; min-width: 0; max-width: 100% }
+.os-cafe .order-select { width: auto; min-width: 200px; max-width: 100%; padding: 6px 10px }
+.os-cafe .order-select:disabled { opacity: 1; cursor: default }
+.os-cafe .order-select:disabled::after { display: none }
+.os-cafe-off { visibility: hidden }
 .os-controls .os-time { color: var(--muted); margin-left: auto }
 .os-tabs { gap: 2px 24px; border-bottom: 1px solid var(--line); margin-bottom: 16px }
 .os-tab { min-height: 42px; color: var(--gray); font-weight: 500; border-bottom: 2px solid transparent }
@@ -17,7 +20,20 @@
 .os-staff .hint { font-size: 13px }
 .os-staff .os-success { color: var(--green) }
 .os-staff .os-error { color: var(--red) }
-.os-message { margin-bottom: 12px; color: var(--green); font-weight: 500 }
+/* Сообщение всплывает у нижнего края экрана и не сдвигает содержимое. */
+.os-toast { position: sticky; bottom: 24px; z-index: 5; height: 0 }
+.os-message {
+  position: absolute; left: 50%; bottom: 0; width: max-content; max-width: min(520px, 100%);
+  padding: 10px 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--raised);
+  box-shadow: 0 8px 24px #0008; color: var(--green); font-weight: 500; pointer-events: none;
+  opacity: 0; visibility: hidden; transform: translate(-50%, 8px);
+  transition: opacity .18s ease, transform .18s ease, visibility 0s linear .18s;
+}
+.os-message.os-shown { opacity: 1; visibility: visible; transform: translate(-50%, 0); transition-delay: 0s }
+/* Отступ первого блока остаётся внутри: при смене вкладки или кафе содержимое не сдвигается на 8px. */
+.os-content { display: flow-root }
+.os-staff :is([data-result], [data-list]) { transition: opacity .15s }
+.os-staff :is([data-result], [data-list])[aria-busy=true] { opacity: .6; transition-delay: .2s }
 .os-staff[aria-busy=true] > :not(dialog) { pointer-events: none; cursor: progress }
 .os-split, .os-grid { display: grid; align-items: start; gap: 16px 24px; grid-template-columns: repeat(2, minmax(0, 1fr)) }
 .os-split > *, .os-grid > * { min-width: 0 }
@@ -56,7 +72,10 @@
 .os-numbers > div { text-align: center }
 .os-numbers .hint { font-size: clamp(14px, 1.2vw, 22px); font-weight: 400; color: var(--muted) }
 /* Живое обновление и смена */
-.os-live { color: var(--green); font-size: 13px; font-weight: 500; white-space: nowrap }
+/* Место под «В эфире» занято всегда: надпись проявляется и гаснет, соседние кнопки не двигаются. */
+.os-live { color: var(--green); font-size: 13px; font-weight: 500; white-space: nowrap; opacity: 0; visibility: hidden;
+  transition: opacity .25s ease, visibility 0s linear .25s }
+.os-live.on { opacity: 1; visibility: visible; transition-delay: 0s }
 .os-shift { color: var(--muted); font-size: 13px; white-space: nowrap }
 .os-shift::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--green); vertical-align: 1px }
 /* Сканер QR камерой ноутбука */
@@ -116,7 +135,8 @@
   .os-dish .os-actions { max-width: none; width: 100%; justify-content: flex-start; padding-left: 68px }
   .os-camera { width: 100% }
   .os-controls { gap: 8px; margin-top: 14px }
-  .os-controls select { flex-basis: 100% }
+  .os-cafe { flex-basis: 100% }
+  .os-cafe .order-select { width: 100% }
   .os-controls .os-time { margin: 0 auto 0 0 }
   .os-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 6px; justify-items: center }
   .os-tab { font-size: 13px; min-height: 38px; text-align: center; width: 100% }

@@ -1,10 +1,11 @@
-// Общий список для способа оплаты и времени выдачи. На старых устройствах
-// остаётся системный select с теми же значениями и ограничениями.
+// Общий список в стиле Пульса: способ оплаты, время выдачи, кафе, точка питания. На старых
+// устройствах остаётся системный select с теми же значениями и ограничениями.
 let nextId = 0;
 
 export function orderSelect(select) {
-  if (!select || !('showPopover' in HTMLElement.prototype)) return;
-  const label = select.getAttribute('aria-label');
+  if (!select || !('showPopover' in HTMLElement.prototype)) return null;
+  if (select.orderSelect) return select.orderSelect;
+  const label = select.getAttribute('aria-label') || select.labels?.[0]?.firstChild?.textContent.trim() || '';
   const trigger = document.createElement('button');
   trigger.className = 'order-select';
   trigger.type = 'button';
@@ -51,20 +52,29 @@ export function orderSelect(select) {
     display();
   }
   function position(event) {
-    const rect = trigger.getBoundingClientRect();
     if (!trigger.isConnected || !list.matches(':popover-open')) {
       detach();
       return;
     }
+    if (event?.type === 'scroll' && event.target === list) return;
+    place(event);
+  }
+  // Сторону выбираем до первого кадра: список не мелькает внизу, чтобы тут же прыгнуть наверх.
+  function place(event) {
+    const rect = trigger.getBoundingClientRect();
     if (rect.bottom < 0 || rect.top > innerHeight) {
       if (event?.type === 'scroll') list.hidePopover();
       return;
     }
     const above = rect.top - 10;
     const below = innerHeight - rect.bottom - 10;
-    const up = below < Math.min(256, list.scrollHeight + 2) && above > below;
+    const rows = list.childElementCount || select.options.length;
+    const height = list.matches(':popover-open') ? list.scrollHeight + 2
+      : rows * (matchMedia('(pointer: coarse)').matches ? 44 : 38) + 10;
+    const up = below < Math.min(256, height) && above > below;
     Object.assign(list.style, {
-      width: rect.width + 'px', left: rect.left + 'px',
+      minWidth: rect.width + 'px', maxWidth: Math.max(rect.width, innerWidth - rect.left - 8) + 'px',
+      left: rect.left + 'px',
       top: up ? 'auto' : rect.bottom + 4 + 'px',
       bottom: up ? innerHeight - rect.top + 4 + 'px' : 'auto',
       maxHeight: Math.min(288, Math.max(84, up ? above : below)) + 'px',
@@ -79,16 +89,20 @@ export function orderSelect(select) {
   list.addEventListener('beforetoggle', event => {
     const open = event.newState === 'open';
     trigger.setAttribute('aria-expanded', String(open));
-    if (open) build();
+    if (open) {
+      build();
+      place();
+    }
   });
+  // Прокрутка окна или диалога, внутри которого стоит поле, двигает и список.
   function detach() {
     window.removeEventListener('resize', position);
-    window.removeEventListener('scroll', position);
+    window.removeEventListener('scroll', position, true);
   }
   list.addEventListener('toggle', event => {
     if (event.newState !== 'open' || !list.isConnected) return detach();
     window.addEventListener('resize', position);
-    window.addEventListener('scroll', position, { passive: true });
+    window.addEventListener('scroll', position, { passive: true, capture: true });
     position();
     focusRow(list.querySelector('[aria-selected=true]:enabled') || enabled()[0]);
   });
@@ -124,8 +138,29 @@ export function orderSelect(select) {
     trigger.focus({ preventScroll: true });
     if (row.value === select.value) return;
     select.value = row.value;
-    display();
     select.dispatchEvent(new Event('change', { bubbles: true }));
   });
+
+  // Значение, заданное из кода, сразу видно на кнопке.
+  const valueField = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+  const indexField = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex');
+  Object.defineProperty(select, 'value', {
+    configurable: true, get: () => valueField.get.call(select),
+    set: value => { valueField.set.call(select, value); display(); },
+  });
+  Object.defineProperty(select, 'selectedIndex', {
+    configurable: true, get: () => indexField.get.call(select),
+    set: index => { indexField.set.call(select, index); display(); },
+  });
+  // Новые варианты или блокировка поля: список соберётся заново, кнопка покажет новое состояние.
+  new MutationObserver(() => {
+    list.replaceChildren();
+    if (list.matches(':popover-open')) build();
+    trigger.disabled = select.disabled;
+    display();
+  }).observe(select, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled'] });
+  // Сброс формы меняет значение без событий: кнопку обновляем после него.
+  select.form?.addEventListener('reset', () => setTimeout(display));
   display();
+  return select.orderSelect = { trigger, list };
 }

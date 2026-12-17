@@ -39,7 +39,7 @@ def test_service_menu_only_routes_to_existing_counters():
             assert targets and set(targets).issubset(counters)
             assert dish not in by_campus[campus]
             by_campus[campus].add(dish)
-    assert "pizza" in by_campus["v78"] and "pizza" not in by_campus["s20"]
+    assert "uf-pizza-pepperoni" in by_campus["v78"] and "uf-pizza-pepperoni" not in by_campus["s20"]
     assert "coffee" in by_campus["s20"] and "apple-puff" in by_campus["mp1"]
     assert "plov" not in by_campus["mp1"]
 

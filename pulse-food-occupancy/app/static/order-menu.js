@@ -1,11 +1,11 @@
-import { saveTicket } from './order-ticket.js?v=3';
-import { liveStream } from './live.js';
-import { orderSelect } from './order-select.js';
+import { saveTicket } from './order-ticket.js?v=10';
+import { orderSelect } from './order-select.js?v=2';
+import { morph } from './morph.js';
 import { pickupPlace } from './food-labels.js';
-import { serverClock, time, timestamp } from './moscow-time.js';
-import { allergens, categories, closedNotice, dishPhoto, dishes, eligible, emptyCart, pickupSchedule, pickupTimes,
-  quoteBody, readCart, repeatCart } from './order-cart.js?v=2';
+import { accountCarts, allergens, categories, dishPhoto, dishes, eligible, emptyCart, pickupSchedule, pickupTimes,
+  closedNotice, quoteBody, readCart, repeatCart } from './order-cart.js?v=5';
 
+import { time, timestamp } from './moscow-time.js';
 const rub = n => Number(n).toLocaleString('ru-RU') + ' ₽';
 const icon = name => `<svg class="icon" aria-hidden="true"><use href="/static/icons.svg#${name}"/></svg>`;
 const floorLabel = floors => (floors.length > 1 ? 'Этажи ' : 'Этаж ') + floors.join(' и ');
@@ -22,11 +22,12 @@ const order = (a, b) => groups.indexOf(a.category) - groups.indexOf(b.category)
   || (dishes.indexOf(a.dish_id) + 1 || 99) - (dishes.indexOf(b.dish_id) + 1 || 99)
   || a.name.localeCompare(b.name, 'ru');
 
-export function renderMenu(root, { api, campus, account, escapeText, repeat, ticket }) {
+export function renderMenu(root, { api, campus, account, escapeText, repeat, ticket, onReady, scrollRoot }) {
   const esc = s => escapeText(s ?? '').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
   const apiBase = '/api/preorder/' + encodeURIComponent(campus.id) + '/api/v1';
   const base = 'pulse_order_cart:' + campus.id + ':' + account;
-  const pointKey = 'pulse_order_point:' + campus.id;
+  const remote = account?.startsWith('user-') ? accountCarts(campus.id, account, drawSyncStatus) : null;
+  const pointKey = 'pulse_order_point:' + campus.id + (remote ? ':' + account : '');
   let storage, point = null;
   try {
     storage = sessionStorage;
@@ -34,14 +35,18 @@ export function renderMenu(root, { api, campus, account, escapeText, repeat, tic
   } catch { /* Можно заказать и без хранилища. */ }
   // У каждой точки питания своё меню, поэтому и корзина у каждой своя.
   const key = () => base + (point ? ':' + point : '');
-  let cart = emptyCart();
+  let cart = remote ? emptyCart() : readCart(storage, key());
   let items = [], cafes = [], points = [], breaks = [], times = [], firstFloor = false, group = '';
-  let active = 0, quote, choice, quoteError = '', note = '', loading = true;
-  const { now: serverNow, sync: updateTime } = serverClock();
-  let version = 0, pending, busy = false, closed = false, timer, refresh;
+  // stale: на экране прежний расчёт, новый ещё в пути. Корзина не схлопывается, но оформить нельзя.
+  let active = 0, quote, choice, quoteError = '', note = '', loading = true, stale = false;
+  let serverNow = Date.now, version = 0, pending, busy = false, closed = false, timer, refresh;
   const controller = new AbortController();
   const $ = selector => root.querySelector(selector);
   const save = () => {
+    if (remote) {
+      try { storage?.setItem(key() + ':exclude', JSON.stringify(cart.exclude)); } catch { /* Только в памяти. */ }
+      return remote.save(point, cart);
+    }
     try { storage?.setItem(key(), JSON.stringify(cart)); } catch { /* Без sessionStorage. */ }
   };
   // Пока подтверждение не пришло, повторяем только исходный запрос с тем же ключом.
@@ -69,13 +74,18 @@ export function renderMenu(root, { api, campus, account, escapeText, repeat, tic
   const current = () => points.find(p => p.id === point);
   const menuItems = () => items.filter(d => d.offers.some(o => !point || o.point_id === point));
 
+  function updateTime(result) {
+    const start = timestamp(result.server_now), stamp = performance.now();
+    serverNow = () => start + (performance.now() - stamp) * (result.clock_speed ?? 1);
+  }
+
   root.className = 'fm';
   root.innerHTML = `<p class="hint block" role="status" data-loading>Загружаем меню…</p>
     <div class="fm-grid" hidden>
       <section class="fm-menu">
         <div class="fm-title"><h2 class="divider">Меню</h2>${history}</div>
+        <div class="fm-error" data-cart-sync role="alert" hidden></div>
         <div class="fm-points" role="group" aria-label="Точка питания" hidden></div>
-        <p class="fm-hours hint"></p>
         <div class="fm-tools">
           <div class="fm-groups"></div>
           <button class="btn fm-filter" aria-label="Фильтры меню" title="Фильтры меню" data-act="filter">
@@ -88,10 +98,24 @@ export function renderMenu(root, { api, campus, account, escapeText, repeat, tic
       </section>
       <section class="fm-cart">
         <div class="fm-title"><h2 class="divider">Корзина</h2>${history}</div>
+        <div class="fm-error" data-cart-sync role="alert" hidden></div>
         <button data-act="menu" class="link fm-return">${icon('back')} В меню</button>
         <div class="fm-box"></div>
       </section>
     </div>`;
+
+  function drawSyncStatus(id) {
+    if (closed || !remote || id !== point) return;
+    const error = remote.error(point);
+    for (const el of root.querySelectorAll('[data-cart-sync]')) {
+      el.hidden = !error;
+      if (!error) continue;
+      const reload = [401, 403, 409].includes(error.status);
+      el.innerHTML = esc(error.message) + (reload
+        ? ' <button class="link" data-act="reload-cart">Обновить страницу</button>'
+        : ' <button class="link" data-act="retry-save">Повторить сохранение</button>');
+    }
+  }
 
   function qty(id, name, amount, available = true) {
     const attrs = `data-id="${esc(id)}"`;
@@ -105,15 +129,20 @@ export function renderMenu(root, { api, campus, account, escapeText, repeat, tic
   function drawPoints() {
     const bar = $('.fm-points');
     bar.hidden = points.length < 2;
-    bar.innerHTML = points.map(p => `<button data-act="point" data-value="${esc(p.id)}" aria-pressed="${p.id === point}">
-      <strong>${esc(p.name)}</strong><small>${esc(floorLabel(p.floors))}</small></button>`).join('');
+    morph(bar, points.map(p => {
+      const [, title, building] = p.name.match(/^(.+?) \(корпус ([^()]+)\)$/i) || [];
+      const floor = floorLabel(p.floors);
+      const detail = building ? `Корпус ${building} / ${floor.toLowerCase()}` : floor;
+      return `<button data-act="point" data-value="${esc(p.id)}" aria-pressed="${p.id === point}">
+        <strong>${esc(title || p.name)}</strong><small>${esc(detail)}</small></button>`;
+    }).join(''));
   }
 
   function drawGroups() {
     const present = new Set(menuItems().map(d => d.category));
     if (group && !present.has(group)) group = '';
-    $('.fm-groups').innerHTML = switcher('group', group,
-      [['', 'Все'], ...groups.filter(g => present.has(g)).map(g => [g, categories[g]])]);
+    morph($('.fm-groups'), switcher('group', group,
+      [['', 'Все'], ...groups.filter(g => present.has(g)).map(g => [g, categories[g]])]));
   }
 
   function nothing() {
@@ -126,7 +155,6 @@ export function renderMenu(root, { api, campus, account, escapeText, repeat, tic
   }
 
   function drawList() {
-    $('.fm-hours').textContent = closedNotice(serverNow(), pickupCafes());
     $('.fm-filter').setAttribute('aria-pressed', Boolean(filtered()));
     const rows = [];
     const halls = pointCafes().length;
@@ -148,16 +176,17 @@ export function renderMenu(root, { api, campus, account, escapeText, repeat, tic
       } else detail.push(offer.reason || 'Недоступно');
       const subtitle = detail.join(' / ');
       const amount = line(d.dish_id)?.qty || 0;
-      rows.push(`<article class="fm-dish${valid.length ? '' : ' fm-sold'}">
+      rows.push(`<article class="fm-dish${valid.length ? '' : ' fm-sold'}" data-key="${esc(d.dish_id)}">
         ${dishPhoto(d.dish_id, d.photo_url, d.category, apiBase)}
         <div class="fm-description"><h3>${esc(d.name)}</h3>
           ${d.description ? `<p class="fm-about">${esc(d.description)}</p>` : ''}
           ${subtitle ? `<p>${esc(subtitle[0].toLocaleUpperCase('ru') + subtitle.slice(1))}</p>` : ''}
           <strong>${price}</strong></div>
-        ${amount || valid.length ? qty(d.dish_id, d.name, amount, valid.length) : ''}
+        <div class="fm-slot">${amount || valid.length ? qty(d.dish_id, d.name, amount, valid.length) : ''}</div>
       </article>`);
     }
-    $('.fm-list').innerHTML = rows.join('') || nothing();
+    // Меняется только нажатое блюдо: фото и остальные строки остаются на месте.
+    morph($('.fm-list'), rows.join('') || nothing());
   }
 
   function drawFilters() {
@@ -176,8 +205,7 @@ export function renderMenu(root, { api, campus, account, escapeText, repeat, tic
       </div><p data-filter-error role="alert"></p>`;
   }
 
-  function empty(hours) {
-    if (hours) return `<div class="fm-empty"><strong>Корзина пуста</strong><p>${esc(hours)}</p></div>`;
+  function empty() {
     return `<div class="fm-empty"><strong>Корзина пуста</strong><p>Добавьте блюда из меню</p></div>
       <div class="fm-nearest"><h3>Ближайшая выдача</h3>
       ${pickupCafes().map(c => `<div class="fm-between">
@@ -187,70 +215,98 @@ export function renderMenu(root, { api, campus, account, escapeText, repeat, tic
         </div>`).join('')}</div>`;
   }
 
+  // Поле времени живёт, пока открыт режим «Ко времени»: меняются только варианты и выбранное время,
+  // поэтому открытый список и фокус не пропадают при каждом пересчёте.
   function schedule() {
     const choices = pickupSchedule(times, quote?.available_slots || []);
-    const slots = choices.map(({ iso, disabled }) => {
-      const pause = breaks.find(b => timestamp(b.starts_at) === timestamp(iso));
-      const interval = time(iso) + '-' + time(timestamp(iso) + 300000);
-      const note = disabled && quote ? 'Недоступно' : pause ? 'После ' + Number(pause.after_pair) + '-й пары' : '';
-      return `<option value="${iso}" ${cart.wanted === iso ? 'selected' : ''} ${disabled ? 'disabled' : ''}
-        data-title="${interval}" data-note="${note}">${interval}${note ? ' - ' + note : ''}</option>`;
-    });
-    const pauses = breaks.filter(b => choices.some(c => !c.disabled && timestamp(c.iso) === timestamp(b.starts_at)));
-    return `<div class="fm-schedule"><select name="wanted" aria-label="Время выдачи" ${!quote || !times.length ? 'disabled' : ''}>
-      <option value="" ${!cart.wanted ? 'selected' : ''}>Выберите время выдачи</option>${slots.join('')}</select>
+    // Перемены видны сразу, до прихода расписания: строка не появляется с опозданием и не сдвигает корзину.
+    const pauses = breaks.filter(b => choices.some(c => (!quote || !c.disabled) && c.iso === new Date(b.starts_at).toISOString()));
+    return `<div class="fm-schedule"><div data-island="wanted"><select name="wanted" aria-label="Время выдачи"></select></div>
       ${pauses.length ? `<div class="fm-pauses">Перемены ${pauses.map(b => `<button class="link"
-        data-act="pause" data-value="${new Date(timestamp(b.starts_at)).toISOString()}">${time(b.starts_at)}</button>`).join('')}</div>` : ''}
+        data-act="pause" data-value="${new Date(b.starts_at).toISOString()}">${time(b.starts_at)}</button>`).join('')}</div>` : ''}
       ${checks('earlier', 'Можно раньше', cart.earlier)}</div>`;
   }
 
+  function fillSchedule() {
+    const select = $('.fm-schedule select');
+    if (!select) return;
+    const slots = pickupSchedule(times, quote?.available_slots || []).map(({ iso, disabled }) => {
+      const pause = breaks.find(b => timestamp(b.starts_at) === timestamp(iso));
+      const interval = time(iso) + '-' + time(timestamp(iso) + 300000);
+      const note = disabled && quote ? 'Недоступно' : pause ? 'После ' + Number(pause.after_pair) + '-й пары' : '';
+      return [iso, interval + (note ? ' - ' + note : ''), disabled, interval, note];
+    });
+    const options = [['', 'Выберите время выдачи', false, '', ''], ...slots];
+    const signature = JSON.stringify(options);
+    if (select.signature !== signature) {
+      select.signature = signature;
+      select.replaceChildren(...options.map(([value, label, disabled, title, hint]) => {
+        const option = new Option(label, value);
+        option.disabled = disabled;
+        if (title) option.dataset.title = title;
+        if (hint) option.dataset.note = hint;
+        return option;
+      }));
+    }
+    select.disabled = !quote && !quoteError;
+    select.value = cart.wanted || '';
+    orderSelect(select);
+  }
+
   function drawCart() {
-    const total = cart.items.reduce((n, i) => n + i.qty, 0);
     const hours = closedNotice(serverNow(), pickupCafes());
+    const total = cart.items.reduce((n, i) => n + i.qty, 0);
     const retry = pending && !busy;
     for (const el of root.querySelectorAll('.fm-points, .fm-tools, .fm-filters, .fm-list')) el.inert = Boolean(retry);
     $('.fm-dock').hidden = !total;
     $('.fm-dock button').textContent = 'Корзина / ' + total + (option() ? ' - ' + rub(option().total_rub) : '');
     if (!total) {
-      $('.fm-box').innerHTML = empty(hours);
+      morph($('.fm-box'), hours
+        ? `<div class="fm-empty"><strong>Корзина пуста</strong><p>${esc(hours)}</p></div>`
+        : empty());
       root.classList.remove('fm-in-cart');
       return;
     }
     if (retry) {
-      $('.fm-box').innerHTML = `<p class="fm-error" role="alert">Ответ на оформление не получен.</p>
+      morph($('.fm-box'), `<p class="fm-error" role="alert">Ответ на оформление не получен.</p>
         <p class="fm-info">Проверьте «Мои заказы» или повторите отправку. Второй заказ не появится.</p>
         <div>${cart.items.map(i => esc(i.name) + ' × ' + i.qty).join(', ')}</div>
         <p>${esc(pickup(pending.body.cafe_id).title)} / ${time(pending.body.pickup_from)} / ${rub(pending.body.shown_total_rub)}</p>
         <button class="btn primary block" data-act="place">Повторить отправку</button>
-        <button class="link block" data-act="discard">Вернуться к редактированию</button>`;
+        <button class="link block" data-act="discard">Вернуться к редактированию</button>`);
       return;
     }
     const selected = option();
+    const unavailable = hours && !selected;
     const lines = cart.items.map(i => {
       const problem = quote?.blocking_items.find(b => b.item === i.dish_id);
       const price = selected?.items.find(q => q.dish_id === i.dish_id)?.price_rub;
-      return `<div class="fm-between fm-line"><div>${esc(dish(i.dish_id)?.name || i.name)}
-        ${price ? `<small>${rub(price * i.qty)}</small>` : ''}
+      // Строка суммы есть всегда: пока время не выбрано или идёт расчёт, позиции не меняют высоту.
+      return `<div class="fm-between fm-line" data-key="${esc(i.dish_id)}"><div>${esc(dish(i.dish_id)?.name || i.name)}
+        <small class="fm-sum">${price ? rub(price * i.qty) : ''}</small>
         ${problem ? `<small class="fm-error">${esc(problem.reason)}</small>` : ''}</div>
         ${qty(i.dish_id, i.name, i.qty, !problem && dish(i.dish_id)?.available)}</div>`;
     }).join('');
-    $('.fm-box').innerHTML = `${note ? `<p class="fm-info" role="status">${esc(note)}</p>` : ''}
+    // Пока идёт пересчёт, прежние варианты остаются на месте и чуть бледнеют, кнопка ждёт новый расчёт.
+    morph($('.fm-box'), `${note ? `<p class="fm-info" role="status">${esc(note)}</p>` : ''}
       <div class="fm-lines">${lines}</div>
-      ${hours && !selected ? '' : switcher('mode', cart.mode, [['asap', 'Ближайшее'], ['scheduled', 'Ко времени']])}
-      ${cart.mode === 'scheduled' && (!hours || selected) ? schedule() : ''}
-      <div class="fm-offers" aria-live="polite">${hours && !selected ? esc(hours) : optionsHTML(selected)}</div>
-      <div class="fm-checkout">
-        <button class="btn primary" data-act="place" ${busy || (!pending && !selected) ? 'disabled' : ''}>
+      ${unavailable ? '' : switcher('mode', cart.mode, [['asap', 'Ближайшее'], ['scheduled', 'Ко времени']])}
+      ${!unavailable && cart.mode === 'scheduled' ? schedule() : ''}
+      <div class="fm-offers" aria-live="polite" aria-busy="${stale}">${unavailable ? esc(hours) : optionsHTML(selected)}</div>
+      <div class="fm-checkout" aria-busy="${stale}">
+        <button class="btn primary" data-act="place" ${busy || (!pending && !selected) ? 'disabled' : ''}
+          ${stale ? 'aria-disabled="true"' : ''}>
           ${busy ? 'Оформляем…' : selected ? 'Оформить за ' + rub(selected.total_rub) : 'Оформить заказ'}
         </button>
-      </div>`;
-    orderSelect($('.fm-schedule select'));
+      </div>`);
+    fillSchedule();
   }
 
   function optionsHTML(selected) {
     if (quoteError) return `<p class="fm-error">${esc(quoteError)}</p>
       <button data-act="recalc" class="link">Пересчитать</button>`;
-    if (!quote) return '<p class="hint">Подбираем время выдачи…</p>';
+    // «Ко времени» без выбранного интервала: вариантов выдачи нет и до расчёта, блок не мелькает подсказкой.
+    if (!quote) return cart.mode === 'scheduled' && !cart.wanted ? '' : '<p class="hint">Подбираем время выдачи…</p>';
     if (cart.mode === 'scheduled' && !cart.wanted && !quote.blocking_items.length)
       return pickupSchedule(times, quote.available_slots || []).some(c => !c.disabled) ? '' :
         '<p class="hint">На сегодня свободных интервалов нет.</p>';
@@ -277,7 +333,9 @@ export function renderMenu(root, { api, campus, account, escapeText, repeat, tic
     clearTimeout(timer);
     const requested = ++version;
     if (!background) {
-      quote = null;
+      // Прежний расчёт показываем до прихода нового. Расписание для «Ко времени» берём только из расчёта с ним.
+      stale = Boolean(quote && cart.items.length && !pending && (cart.mode === 'asap' || quote.available_slots));
+      if (!stale) quote = null;
       choice = null;
       quoteError = '';
       drawList();
@@ -294,11 +352,13 @@ export function renderMenu(root, { api, campus, account, escapeText, repeat, tic
         if (closed || requested !== version || busy || result.cart_version !== requested) return;
         updateTime(result);
         quote = result;
+        stale = false;
         choice = option()?.cafe_id;
         quoteError = '';
       } catch (error) {
         if (closed || requested !== version || busy) return;
         quote = null;
+        stale = false;
         quoteError = error.message;
       }
       drawCart();
@@ -319,9 +379,12 @@ export function renderMenu(root, { api, campus, account, escapeText, repeat, tic
       $('[data-loading]').textContent = 'Загружаем меню…';
     }
     try {
-      if (background && (document.hidden || busy || pending || root.querySelector('select:focus, .order-select[aria-expanded=true]'))) return;
-      const [menu, places, pauses, me, orders] = await Promise.all(
-        ['/menu', '/cafes', '/breaks', '/me', '/orders'].map(path => api(path)));
+      if (background && (document.hidden || busy || pending || root.closest('[hidden], [inert]')
+        || root.querySelector('select:focus, .order-select[aria-expanded=true]'))) return;
+      const [menu, places, pauses, me, orders, recentPoint] = await Promise.all([
+        ...['/menu', '/cafes', '/breaks', '/me', '/orders'].map(path => api(path)),
+        !background && remote ? remote.load() : null,
+      ]);
       if (closed || busy || pending) return;
       if (me.account !== account) {
         location.reload();
@@ -331,33 +394,37 @@ export function renderMenu(root, { api, campus, account, escapeText, repeat, tic
       items = menu.items.sort(order);
       cafes = places.cafes;
       points = places.points || [];
-      // Сначала выбираем точку повтора, затем восстанавливаем именно её корзину и незавершённую отправку.
-      const from = !background && repeat ? cafes.find(c => c.id === repeat.cafe_id)?.point_id : null;
-      const target = points.find(p => p.id === (from || point))?.id ?? points[0]?.id ?? null;
-      const pointChanged = point !== target;
-      if (!background || pointChanged) selectPoint(target, false);
+      if (remote && !background) {
+        const selected = point && remote.cart(point).items.length ? point : recentPoint || point;
+        selectPoint(points.find(p => p.id === selected)?.id ?? points[0]?.id ?? null, false);
+      } else if (!points.some(p => p.id === point)) selectPoint(points[0]?.id ?? null, false);
       breaks = pauses.breaks;
-      const floorChanged = firstFloor !== me.floor1_only;
       firstFloor = me.floor1_only;
       active = orders.active;
       updateHistory();
       if (!background) {
+        restorePending();
+        const from = cafes.find(c => c.id === repeat?.cafe_id)?.point_id;
+        if (!pending && repeat && from && from !== point) {
+          selectPoint(from, false);
+          restorePending();
+        }
         if (!pending && repeat && (!cart.items.length || confirm('Заменить содержимое корзины блюдами из прошлого заказа?'))) {
           cart = repeatCart(repeat);
           note = 'Проверьте состав и время выдачи перед оформлением.';
           root.classList.add('fm-in-cart');
           save();
         }
+        drawFilters();
         $('[data-loading]').hidden = true;
         $('.fm-grid').hidden = false;
         loading = false;
       }
-      if (!background || pointChanged || floorChanged) drawFilters();
       drawPoints();
       drawGroups();
       const previousTime = cart.wanted;
       updateSlots();
-      if (!background || pointChanged || floorChanged || previousTime !== cart.wanted) {
+      if (!background || previousTime !== cart.wanted) {
         if (previousTime && previousTime !== cart.wanted) note = 'Выбранное время уже недоступно. Укажите другое.';
         calculate();
       } else {
@@ -365,11 +432,13 @@ export function renderMenu(root, { api, campus, account, escapeText, repeat, tic
         if (!cart.items.length || cart.mode === 'scheduled' && !cart.wanted) drawCart();
         calculate({ background: true });
       }
+      if (!background) onReady?.();
     } catch (error) {
       if (closed) return;
       if (!background) {
         $('[data-loading]').innerHTML = `${esc(error.message)} <button class="link" data-act="retry">Повторить</button>
           / ${history}`;
+        onReady?.();
       } else if (cart.items.length && !busy && !pending) {
         calculate({ background: true });
       }
@@ -394,18 +463,31 @@ export function renderMenu(root, { api, campus, account, escapeText, repeat, tic
   }
 
   async function checkout() {
-    if (busy) return;
+    if (busy || stale) return;
     if (!pending) {
       const chosen = option();
       if (!chosen) return;
+      if (remote) {
+        busy = true;
+        $('.fm-grid').inert = true;
+        await remote.wait(point);
+        if (closed) return;
+        busy = false;
+        $('.fm-grid').inert = false;
+        if (remote.error(point)) return;
+      }
       if (serverNow() >= timestamp(quote.valid_until)) {
         note = 'Время выдачи обновилось. Проверьте заказ ещё раз.';
         return calculate();
       }
       rememberAttempt({
         idempotent: crypto.randomUUID(),
+        revision: remote?.revision(point),
         body: { ...quoteBody(cart, quote.cart_version, point), cafe_id: chosen.cafe_id,
           pickup_from: chosen.pickup_from, shown_total_rub: chosen.total_rub },
+        // Состав выбранного варианта: экран заказа сразу показывает позиции и сумму, без догрузки.
+        lines: chosen.items.map(({ dish_id, name, qty, halal, price_rub }) =>
+          ({ dish_id, name, qty, halal, price_rub, state: 'active' })),
       });
     }
     busy = true;
@@ -413,8 +495,13 @@ export function renderMenu(root, { api, campus, account, escapeText, repeat, tic
     drawCart();
     $('.fm-grid').inert = true;
     try {
-      const order = await api('/orders', pending);
+      const attempt = pending;
+      const order = await api('/orders', attempt);
       rememberAttempt(null);
+      if (remote) {
+        cart = emptyCart();
+        save();
+      }
       // Сохраняем билет и при смене корпуса, пока ответ был в пути.
       if (closed) {
         saveTicket(campus, order, account);
@@ -423,9 +510,20 @@ export function renderMenu(root, { api, campus, account, escapeText, repeat, tic
         } catch { /* Хранилище недоступно. */ }
         return;
       }
-      cart = emptyCart();
-      save();
-      ticket(order);
+      if (!remote) {
+        cart = emptyCart();
+        save();
+      }
+      // Меню остаётся готовым к следующему заказу: «К меню» откроет его сразу, без загрузки.
+      busy = false;
+      quote = null;
+      stale = false;
+      choice = null;
+      $('.fm-grid').inert = false;
+      root.classList.remove('fm-in-cart');
+      drawList();
+      drawCart();
+      ticket(order.items || !Array.isArray(attempt.lines) ? order : { ...order, items: attempt.lines });
     } catch (error) {
       if (error.status && error.status < 500) rememberAttempt(null);
       if (closed) return;
@@ -437,10 +535,22 @@ export function renderMenu(root, { api, campus, account, escapeText, repeat, tic
     }
   }
 
+  // Двигаем только ленту, чтобы выбранная категория целиком помещалась у края.
+  function revealGroup() {
+    const rail = $('.fm-groups');
+    const active = rail.querySelector('[aria-pressed=true]');
+    if (!active || rail.scrollWidth <= rail.clientWidth) return;
+    const bounds = rail.getBoundingClientRect();
+    const button = active.getBoundingClientRect();
+    if (button.left < bounds.left + 3) rail.scrollLeft += button.left - bounds.left - 3;
+    else if (button.right > bounds.right - 3) rail.scrollLeft += button.right - bounds.right + 3;
+  }
+
   function setGroup(value) {
     group = value;
     for (const btn of root.querySelectorAll('[data-act=group]'))
       btn.setAttribute('aria-pressed', btn.dataset.value === group);
+    revealGroup();
     drawList();
   }
 
@@ -448,6 +558,7 @@ export function renderMenu(root, { api, campus, account, escapeText, repeat, tic
     try {
       const previous = JSON.parse(storage?.getItem(pendingKey()) || 'null');
       if (previous?.idempotent && previous.body?.items?.length && cart.items.length &&
+          (!remote || previous.revision === remote.revision(point)) &&
           Number.isFinite(timestamp(previous.body.pickup_from))) {
         pending = previous;
         root.classList.add('fm-in-cart');
@@ -455,19 +566,28 @@ export function renderMenu(root, { api, campus, account, escapeText, repeat, tic
     } catch { /* Хранилище недоступно. */ }
   }
 
-  // Переключение точки питания: своя корзина, своё меню и свои места выдачи.
+  // Переключение точки питания: своя корзина, своё меню и свои стойки выдачи.
   function selectPoint(id, redraw = true) {
     point = id;
     try { if (id) localStorage.setItem(pointKey, id); } catch { /* Выбор действует до перезагрузки. */ }
-    cart = readCart(storage, key());
-    group = '';
-    note = '';
+    if (remote) {
+      cart = remote.cart(id);
+      try {
+        const exclude = JSON.parse(storage?.getItem(key() + ':exclude') || 'null');
+        if (Array.isArray(exclude)) cart.exclude = Object.keys(allergens).filter(a => exclude.includes(a));
+      } catch { /* Фильтр остаётся в памяти. */ }
+      drawSyncStatus(id);
+    } else cart = readCart(storage, key());
+    quote = null;
+    choice = null;
     pending = null;
-    restorePending();
     if (!redraw) return;
+    note = '';
+    restorePending();
     drawFilters();
     drawPoints();
     drawGroups();
+    revealGroup();
     updateSlots();
     calculate();
   }
@@ -477,10 +597,12 @@ export function renderMenu(root, { api, campus, account, escapeText, repeat, tic
     if (!button || busy) return;
     const { act, value, id } = button.dataset;
     if (act === 'retry') return load();
+    if (act === 'retry-save') return save();
+    if (act === 'reload-cart') return location.reload();
     if (act === 'history') return ticket();
     if (act === 'cart' || act === 'menu') {
       root.classList.toggle('fm-in-cart', act === 'cart');
-      window.scrollTo(0, 0);
+      scrollRoot().scrollTop = 0;
       return;
     }
     if (act === 'group') return setGroup(value);
@@ -540,20 +662,14 @@ export function renderMenu(root, { api, campus, account, escapeText, repeat, tic
     changed();
   }, { signal: controller.signal });
 
-  // При смене времени в другой вкладке пересчитываем выдачу, не меняя корзину.
-  const reloadClock = () => {
-    if (!document.hidden && !loading && !closed) load(true);
-  };
-  document.addEventListener('visibilitychange', reloadClock, { signal: controller.signal });
-  liveStream(apiBase + '/me/stream', {
-    signal: controller.signal,
-    onEvent: ({ kind }) => { if (kind === 'clock') reloadClock(); },
-  });
   load();
-  return () => {
+  const dispose = () => {
     closed = true;
     controller.abort();
     clearTimeout(timer);
     clearTimeout(refresh);
   };
+  // Возврат из «Моих заказов»: меню уже на экране, данные тихо обновляются.
+  dispose.resume = () => load(true);
+  return dispose;
 }

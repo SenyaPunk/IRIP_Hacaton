@@ -7,6 +7,30 @@ from preorder.clock import MSK
 from preorder.domain import slots
 
 
+def test_impossible_batch_skips_search_even_when_earlier_minutes_are_free(monkeypatch):
+    now = datetime(2026, 12, 14, 11, 0, tzinfo=MSK)
+    start = slots.to_min(now)
+    cafe = slots.SlotCafe("a", True, 30, 0, 4, now + timedelta(hours=5))
+    lines = [slots.CartLine("tea", 20, 1, 1, 15)]
+    # Всего времени достаточно, но две дорожки не успеют приготовить все порции перед самой выдачей.
+    windows = {start + m: (2, 4) for m in range(0, 300, 5)}
+    counters = {t: slots.PickupSlot(t, 6, 0, 0) for t in windows}
+    monkeypatch.setattr(slots, "load_kitchen_day", Mock(return_value=slots.KitchenDay(windows, {})))
+    monkeypatch.setattr(slots, "load_slots", Mock(return_value=counters))
+    monkeypatch.setattr(slots, "count_to_remove", Mock(return_value=0))
+    search = Mock(wraps=slots.plan_order)
+    monkeypatch.setattr(slots, "plan_order", search)
+    available = set()
+    assert slots.find_slot(None, lines, cafe, "asap", None, now, available=available) is None
+    assert not available
+    search.assert_not_called()
+
+    # На следующей смене выходит ещё один повар. Та же корзина помещается.
+    windows.update({t: (3, 4) for t in windows if t >= start + 30})
+    assert slots.find_slot(None, lines, cafe, "asap", None, now, available=available)
+    assert available and min(available) > now + timedelta(minutes=30)
+
+
 def test_schedule_reuses_kitchen_and_respects_counter_shelf_and_pickup_mode(monkeypatch):
     now = datetime(2026, 12, 14, 11, 0, tzinfo=MSK)
     start = slots.to_min(now)

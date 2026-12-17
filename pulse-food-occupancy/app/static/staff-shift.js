@@ -1,65 +1,43 @@
 // «Начать смену» на кухне, выдаче и табло: браузер разрешает звук только после нажатия на странице,
 // а Wake Lock не даёт ноутбуку или планшету уснуть. Когда вкладка снова видна, блокировку берём заново.
-let shift = null;
+let audio = null;
+let lock = null;
+let wanted = false;
 
-async function takeWakeLock(current) {
-  if (!('wakeLock' in navigator) || document.visibilityState !== 'visible' || current.lock || current.requesting) return;
-  current.requesting = true;
+async function takeWakeLock() {
+  if (!('wakeLock' in navigator) || document.visibilityState !== 'visible') return;
   try {
-    const lock = await navigator.wakeLock.request('screen');
-    // Сотрудник мог выйти из кабинета, пока браузер обрабатывал запрос.
-    if (shift !== current || document.visibilityState !== 'visible') {
-      await lock.release();
-      return;
-    }
-    current.lock = lock;
-    lock.addEventListener('release', () => {
-      if (current.lock === lock) current.lock = null;
-    }, { once: true });
+    lock = await navigator.wakeLock.request('screen');
+    lock.addEventListener('release', () => { lock = null; });
   } catch {
-    current.lock = null;              // браузер не разрешил, например при низком заряде
-  } finally {
-    current.requesting = false;
+    lock = null;                      // браузер не разрешил, например при низком заряде
   }
 }
 
 function retake() {
-  if (shift) takeWakeLock(shift);
+  if (wanted && document.visibilityState === 'visible' && !lock) takeWakeLock();
 }
 
 export async function startShift() {
-  if (!shift) {
-    shift = { audio: null, lock: null, requesting: false };
-    document.addEventListener('visibilitychange', retake);
-  }
-  const current = shift;
+  if (!wanted) document.addEventListener('visibilitychange', retake);
+  wanted = true;
   try {
-    current.audio ??= new AudioContext();
-    await current.audio.resume();
+    audio = audio ?? new AudioContext();
+    await audio.resume();
   } catch {
-    // Смену можно начать и без звука.
+    audio = null;
   }
-  if (current === shift) await takeWakeLock(current);
-  if (current === shift) beep();
-  return { sound: current.audio?.state === 'running', awake: current.lock !== null };
-}
-
-export function endShift() {
-  const current = shift;
-  shift = null;
-  if (!current) return;
-  document.removeEventListener('visibilitychange', retake);
-  current.lock?.release().catch(() => {});
-  current.audio?.close().catch(() => {});
+  await takeWakeLock();
+  beep();
+  return { sound: audio?.state === 'running', awake: lock !== null };
 }
 
 export function shiftStarted() {
-  return Boolean(shift);
+  return wanted;
 }
 
 /** Короткий сигнал: два тона «новый заказ», три восходящих - «заказ готов». */
 export function beep(kind = 'new') {
-  const audio = shift?.audio;
   if (!audio || audio.state !== 'running') return;
   const now = audio.currentTime;
   const tones = kind === 'ready' ? [[0, 660], [0.16, 880], [0.32, 1320]] : [[0, 880], [0.18, 1320]];

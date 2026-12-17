@@ -13,9 +13,9 @@ from fastapi import Request
 from starlette.responses import JSONResponse
 
 from app import config, database
-from app.auth import order_guest, require_staff, test_tools_allowed
-from app.config import DATA_DIR
 from app.time_utils import parse_moscow_time
+from app.auth import account_id, order_guest, require_staff, resolve_user, test_tools_allowed
+from app.config import DATA_DIR
 
 log = logging.getLogger(__name__)
 CAMPUSES = ("v78", "s20", "mp1")
@@ -60,6 +60,13 @@ def _windows_postgres(data: Path):
 
 
 def _databases(directory: Path, stack: AsyncExitStack):
+    external = {campus: os.getenv("FOOD_DATABASE_" + campus.upper())
+                for campus in CAMPUSES if order_enabled(campus)}
+    if any(external.values()):
+        if not all(external.values()) or len(set(external.values())) != len(external):
+            raise RuntimeError("Укажите отдельное подключение PostgreSQL для каждого корпуса.")
+        return external
+
     import pgserver
     import psycopg
     from psycopg import sql
@@ -102,30 +109,39 @@ def _databases(directory: Path, stack: AsyncExitStack):
 
 
 def _bridge_user(request: Request):
-    """У каждого браузера свой студент. Служебным ролям нужна сессия оператора."""
+    """Владельца заказа определяет сервер. Гостевой режим доступен на локальном стенде."""
     from sqlalchemy import text
     from preorder.auth import TokenUser
     from preorder.errors import AppError
 
     account = request.headers.get("x-food-account", "student-1")
     if account == "student-1":
-        account = order_guest(request)
-        if account is None:
-            if request.method == "GET" and request.scope["route"].path in {
-                "/api/v1/menu", "/api/v1/cafes", "/api/v1/halls", "/api/v1/breaks",
-            }:
-                # Эти справочники не содержат данных студента.
+        user = resolve_user(request)
+        # Общие справочники нужны и оператору. Они не требуют студенческого профиля.
+        public_catalog = request.method == "GET" and request.scope["route"].path in {
+            "/api/v1/menu", "/api/v1/cafes", "/api/v1/halls", "/api/v1/breaks",
+        }
+        if user and user["role"] != "student":
+            if public_catalog:
                 return TokenUser(id=0, role="student", cafe_id=None)
-            raise AppError("unauthorized", "Откройте «Питание» и разрешите cookie для заказов.")
+            raise AppError("forbidden", "Для заказа нужен профиль студента.")
+        account = account_id(user) if user else (None if config.PUBLIC_MODE else order_guest(request))
+        expected = request.headers.get("x-expected-account")
+        if expected and account != expected:
+            raise AppError("unauthorized", "Аккаунт изменился. Обновите страницу.")
+        if account is None:
+            if public_catalog:
+                return TokenUser(id=0, role="student", cafe_id=None)
+            raise AppError("unauthorized", "Войдите в аккаунт, чтобы открыть заказы.")
     else:
-        require_staff(request.headers.get("authorization"))
+        require_staff(request)
         if account != "service-admin" and not account.startswith(("cook-", "cashier-", "admin-")):
             raise AppError("forbidden", "Недоступная роль")
     query = text("SELECT id, role, cafe_id FROM users WHERE pulse_id=:account")
     params = {"account": account}
     with request.app.state.engine.begin() as conn:
         row = conn.execute(query, params).one_or_none()
-        if row is None and account.startswith("guest-"):
+        if row is None and account.startswith(("guest-", "user-")):
             # Меню, профиль и история могут загрузиться параллельно при первом открытии.
             conn.execute(text("INSERT INTO users (pulse_id, role) VALUES (:account, 'student') "
                               "ON CONFLICT (pulse_id) DO NOTHING"), params)
@@ -136,27 +152,39 @@ def _bridge_user(request: Request):
 
 
 def _sync_halls(campus, service):
-    """Свежие замеры используются планировщиком для варианта «В зале»."""
+    """Свежие замеры используются планировщиком для варианта «В зале» и лимита при длинной очереди."""
+    from sqlalchemy import text
+
     from preorder.clock import real_now
-    from preorder.domain.occupancy import Reading, latest_readings, save_reading, READING_FRESH
+    from preorder.domain.occupancy import (QUEUE_FRESH, READING_FRESH, Reading, latest_readings, save_queue,
+                                           save_reading)
     from preorder.seed import CAFES
 
     now = real_now()
+    settings, service_now = service.state.settings, service.state.clock.now()
     # Кафе предзаказа связаны с точками загруженности по названию: номера точек в SQLite у стендов разные.
     places = {p["name"]: p for p in database.list_canteens(campus)}
     with service.state.sessionmaker() as db:
         latest = latest_readings(db)
+        seen = dict(db.execute(text("SELECT hall_code, queue_seen_at FROM cafes WHERE hall_code IS NOT NULL")).all())
         for _cafe, _point, _name, _floor, _counter, hall, _cooks, place_name in CAFES[campus]:
             place = places.get(place_name)
             if not place:
                 continue
+            # Очередь у кассы уменьшает лимит предзаказа, только если её посчитали только что.
+            queue_at = place.get("queue_updated_at")
+            queue_at = parse_moscow_time(queue_at) if queue_at else None
+            fresh = queue_at is not None and now - queue_at <= QUEUE_FRESH
+            queue = place.get("queue") if fresh else None
             measured = parse_moscow_time(place["updated_at"])
-            if not timedelta(0) <= now - measured <= READING_FRESH:
-                continue
-            if hall in latest and latest[hall].measured_at >= measured:
-                continue
-            reading = Reading(hall, measured, place["capacity"], place["occupied"], None)
-            save_reading(db, reading, service.state.settings, now, service.state.clock.now())
+            hall_new = timedelta(0) <= now - measured <= READING_FRESH and not (
+                hall in latest and latest[hall].measured_at >= measured)
+            if hall_new:
+                reading = Reading(hall, measured, place["capacity"], place["occupied"], queue)
+                save_reading(db, reading, settings, now, service_now)
+            elif queue is not None and (seen.get(hall) is None or queue_at > seen[hall] - timedelta(seconds=1)):
+                # Своя камера у кассы: очередь доходит до кухни и без нового замера мест в зале.
+                save_queue(db, hall, queue, settings, now, service_now)
         db.commit()
 
 

@@ -46,10 +46,13 @@ def test_preview_isolated_from_canteen_data(client):
     assert snapshot() == before
 
 
-@pytest.mark.parametrize("headers", [{"Origin": "https://example.org"}, {"Host": "example.org"}])
-def test_reject_other_origins_and_hosts(client, headers):
+@pytest.mark.parametrize("headers, expected", [
+    ({"Origin": "https://example.org"}, 403),  # SameOriginWrites отклоняет запрос до проверки камеры.
+    ({"Host": "example.org"}, 404),
+])
+def test_reject_other_origins_and_hosts(client, headers, expected):
     assert client.get("/api/health", headers=headers).json()["camera_test_enabled"] is False
-    assert client.post(URL, headers=headers).status_code == 404
+    assert client.post(URL, headers=headers).status_code == expected
 
 
 @pytest.mark.parametrize("peer, enabled", [("127.0.0.1", True), ("::1", True), ("192.0.2.1", False)])
@@ -155,20 +158,22 @@ def test_bundled_onnx_detects_eight_distant_people(client, monkeypatch, reencode
         assert box["y"] <= y / 720 <= box["y"] + box["h"]
 
 
-def test_operator_keeps_single_pass_for_wide_frames(monkeypatch):
+def test_video_and_camera_frames_use_fast_live_pass_on_capped_frame(monkeypatch):
+    """Кадры видео и камеры идут через быстрый проход; кадр 4K перед разбором уменьшается до 1280."""
     detector = PeopleDetector()
     detector._initialized = True
     detector._ort_session = object()
-    calls = []
+    seen = []
 
-    def detect(frame, target, threshold, *, min_side):
-        calls.append((frame.shape, target, min_side))
-        return np.empty((0, 5))
+    def live(frame, *, crowded=False):
+        seen.append((frame.shape, crowded))
+        return []
 
-    monkeypatch.setattr(detector, "_onnx_pass", detect)
-    count, _ = detector.count_in_frame_rgb(np.zeros((720, 1280, 3), dtype=np.uint8))
-    assert count == 0
-    assert calls == [((720, 1280, 3), 960, 12)]
+    monkeypatch.setattr(detector, "_detect_onnx_live_rgb", live)
+    monkeypatch.setattr(detector, "_detect_onnx_rgb", lambda frame: pytest.fail("полный разбор фото для кадра потока"))
+    assert detector.count_in_frame_rgb(np.zeros((720, 1280, 3), dtype=np.uint8)) == (0, detector.backend_name)
+    assert detector.count_in_frame(np.zeros((2160, 3840, 3), dtype=np.uint8), live=True)[0] == 0
+    assert seen == [((720, 1280, 3), False), ((720, 1280, 3), False)]
 
 
 def test_stream_uses_camera_detector_with_rgb_input(monkeypatch):
@@ -177,14 +182,145 @@ def test_stream_uses_camera_detector_with_rgb_input(monkeypatch):
     detector._ort_session = object()
     seen = []
 
-    def detect(rgb):
-        seen.append(rgb[0, 0].tolist())
+    def detect(rgb, *, crowded=False):
+        seen.append((rgb[0, 0].tolist(), crowded))
         return []
 
-    monkeypatch.setattr(detector, "_detect_onnx_rgb", detect)
-    count, _ = detector.count_in_frame(np.array([[[10, 20, 30]]], dtype=np.uint8), live=True)
-    assert count == 0
-    assert seen == [[30, 20, 10]]
+    monkeypatch.setattr(detector, "_detect_onnx_live_rgb", detect)
+    count, dense, _ = detector.count_live_bgr(np.array([[[10, 20, 30]]], dtype=np.uint8), crowded=True)
+    assert (count, dense) == (0, False)
+    assert seen == [([30, 20, 10], True)]
+
+
+def test_live_filter_drops_single_miss_and_restarts_after_gap():
+    smooth = cv_counter.LiveFilter(size=5, gap=5.0)
+    assert [smooth.push(v, t) for t, v in enumerate([3, 0, 3, 3, 9, 3])] == [3, 3, 3, 3, 3, 3]
+    # Камера молчала дольше 5 секунд — старые замеры не тянут новое число назад.
+    assert smooth.push(7, 20.0) == 7
+
+
+class FakeCamera:
+    """Камера с заданной лентой кадров: None — кадра нет (камера молчит)."""
+
+    def __init__(self, frames):
+        self.frames = list(frames)
+        self.state = "ok"
+        self.label = "камера 0"
+
+    def latest(self, _max_age):
+        return self.frames.pop(0) if self.frames else None
+
+    def join(self, _timeout):
+        pass
+
+
+def run_loop(monkeypatch, frames, counts):
+    """Гоняет цикл камеры на подставных кадрах; возвращает записанные числа и число запусков нейросети."""
+    recorded, calls = [], []
+    ticks = iter(range(0, 1000))
+
+    def count_live_bgr(frame, *, crowded=False):
+        calls.append(frame)
+        return counts[len(calls) - 1], False, "test"
+
+    detector = SimpleNamespace(backend_name="test", count_live_bgr=count_live_bgr)
+    manager = CameraStreamManager(detector)
+    monkeypatch.setattr(manager, "_record", lambda cid, target, value, source, **_: recorded.append((target, value, source)))
+    stop = SimpleNamespace(is_set=lambda: not camera.frames, wait=lambda _: None)
+    camera = FakeCamera(frames)
+    worker = SimpleNamespace(camera=camera, stop=stop, error=None)
+    manager._run_camera_loop(1, "hall", worker, clock=lambda: float(next(ticks)))
+    return recorded, calls
+
+
+def test_camera_loop_smooths_counts_and_skips_silent_camera(monkeypatch):
+    frames = [np.full((36, 64, 3), value, dtype=np.uint8) for value in (10, 60, 110, 160)]
+    frames.insert(2, None)                      # камера на миг замолчала: число не пишем
+    # Последний кадр только останавливает цикл (лента кончилась).
+    recorded, calls = run_loop(monkeypatch, frames + [frames[0]], [4, 0, 4, 4, 4])
+    assert [value for _, value, _ in recorded] == [4, 4, 4, 4]   # одиночный 0 не прошёл через медиану
+    assert all(source == "live_test" for _, _, source in recorded)
+    assert len(calls) == 5                      # на пропущенный кадр нейросеть не запускалась
+
+
+def test_camera_loop_reuses_count_while_frame_is_still(monkeypatch):
+    still = np.full((72, 128, 3), 90, dtype=np.uint8)
+    moved = still.copy()
+    moved[:, :64] = 200                         # человек вошёл: кадр заметно изменился
+    recorded, calls = run_loop(monkeypatch, [still, still.copy(), still.copy(), moved, moved.copy()], [2, 5])
+    assert len(calls) == 2                      # нейросеть — только на первом и изменившемся кадре
+    assert [value for _, value, _ in recorded] == [2, 2, 2, 2]  # медиана 2,2,2,5 — одиночный скачок сглажен
+
+
+def test_camera_reader_keeps_latest_frame_and_reconnects(monkeypatch):
+    """Обрыв потока: читатель переподключается сам, а счёт идёт по самому свежему кадру."""
+    opened = []
+
+    class Capture:
+        def __init__(self, frames):
+            self.frames = list(frames)
+
+        def isOpened(self):
+            return True
+
+        def set(self, *_):
+            return True
+
+        def get(self, *_):
+            return 0
+
+        def read(self):
+            if self.frames:
+                return True, self.frames.pop(0)
+            return False, None
+
+        def release(self):
+            pass
+
+    batches = [[np.full((2, 2, 3), 1, np.uint8)], [np.full((2, 2, 3), 2, np.uint8)]]
+
+    def video_capture(*_args):
+        opened.append(len(opened))
+        return Capture(batches.pop(0) if batches else [])
+
+    fake_cv = SimpleNamespace(VideoCapture=video_capture, CAP_PROP_FRAME_WIDTH=3, CAP_PROP_FRAME_HEIGHT=4,
+                              CAP_PROP_BUFFERSIZE=38, CAP_PROP_FPS=5, CAP_PROP_POS_FRAMES=1)
+    monkeypatch.setattr(cv_counter, "cv2", fake_cv)
+    stop = cv_counter.threading.Event()
+    seen = []
+
+    def wait(_seconds):
+        frame = reader.latest(60)
+        seen.append(None if frame is None else int(frame[0, 0, 0]))
+        if len(opened) >= 3:
+            stop.set()
+        return stop.is_set()
+
+    monkeypatch.setattr(stop, "wait", wait)
+    reader = cv_counter.CameraReader(0, stop)
+    reader._run()
+    assert len(opened) >= 3                     # первое подключение и два переподключения
+    assert 2 in seen and seen.index(2) > seen.index(1)
+
+
+@pytest.mark.parametrize("text,files,expected", [
+    ("0", False, 0),
+    (" rtsp://10.0.0.5/stream ", False, "rtsp://10.0.0.5/stream"),
+    ("https://cam.local/video.mjpg", False, "https://cam.local/video.mjpg"),
+])
+def test_parse_source_accepts_camera_index_and_stream_urls(text, files, expected):
+    assert cv_counter.parse_source(text, allow_files=files) == expected
+
+
+@pytest.mark.parametrize("text", ["", "/etc/passwd", "0, 1", "rtsp://a b", "../video.mp4", "99"])
+def test_parse_source_rejects_files_lists_and_garbage(text):
+    with pytest.raises(ValueError):
+        cv_counter.parse_source(text)
+
+
+def test_camera_labels_hide_credentials():
+    assert cv_counter.safe_label("rtsp://admin:secret@10.0.0.5:554/live") == "rtsp://***@10.0.0.5:554/live"
+    assert cv_counter.safe_label(1) == "камера 1"
 
 
 def test_tile_merge_removes_contained_duplicate_and_keeps_adjacent_person():
@@ -194,34 +330,6 @@ def test_tile_merge_removes_contained_duplicate_and_keeps_adjacent_person():
         [0.51, 0.23, 0.70, 0.73, 0.74],
     ])
     assert np.allclose(_merge_crop_boxes(full_frame, crops), np.vstack([full_frame[0], crops[1]]))
-
-
-def test_camera_stream_filters_a_single_miss_and_resets_after_capture_failure(monkeypatch):
-    observations = iter([3, 0, 3, 5, 5, None, 2])
-    frame = next(observations)
-
-    def advance(_):
-        nonlocal frame
-        frame = next(observations, "stop")
-
-    capture = SimpleNamespace(
-        read=lambda: (frame is not None, frame),
-        isOpened=lambda: True,
-        set=lambda *_: True,
-        release=lambda: None,
-    )
-    fake_cv = SimpleNamespace(VideoCapture=lambda _: capture, CAP_PROP_BUFFERSIZE=38)
-    monkeypatch.setattr(cv_counter, "cv2", fake_cv)
-    counts = []
-    monkeypatch.setattr(cv_counter, "update_canteen_occupancy", lambda _, count, **__: counts.append(count))
-
-    def count_frame(value, *, live):
-        assert live is True
-        return value, "test"
-
-    stream = CameraStreamManager(SimpleNamespace(count_in_frame=count_frame))
-    stream._run_camera_loop(1, "test.mp4", SimpleNamespace(is_set=lambda: frame == "stop", wait=advance))
-    assert counts == [3, 3, 3, 3, 5, 2]
 
 
 def test_live_preview_mode_uses_fast_pass_and_closeup_rescue(monkeypatch):

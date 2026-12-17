@@ -1,4 +1,4 @@
-/* Табло выдачи: открывается отдельным окном или на телевизоре, читается с 5-8 метров. */
+/* Табло у стойки: открывается отдельным окном или на телевизоре, читается с 5-8 метров. */
 body.board { min-height: 100dvh; display: grid; grid-template-rows: auto auto 1fr auto; background: var(--surface); overflow: hidden }
 .bd-head, .bd-brand, .bd-tools { display: flex; align-items: center }
 .bd-head { justify-content: space-between; gap: 24px; padding: clamp(14px, 2vw, 28px) clamp(16px, 3vw, 48px); border-bottom: 1px solid var(--line) }

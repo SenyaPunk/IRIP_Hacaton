@@ -28,3 +28,19 @@
 > A pair of synthetic 16:9 camera test frames stacked vertically in one image, each with a wide landscape 16:9 aspect and an invisible hard boundary exactly at midheight. Same generic fictional university cafeteria counter, dark chairs and bright windows. In top half exactly five small fictional adults scattered left-to-right at clearly different positions: one in a left corridor, one seated left of center, one standing center, one seated right of center, one far right. In bottom half show the same made-up location and camera without any people. Include in both halves ordinary chairs, coat-like objects and bags as background distractors. No logos, words, signatures, split markings, rulers, faces looking into camera, reflections, or photos of people. Photorealistic camera textures. Visual assets for an internal synthetic person detector benchmark.
 
 </details>
+
+## Настоящие записи камер (`real/`)
+
+Кадры и трёхсекундный ролик взяты из открытого набора [Intel sample-videos](https://github.com/intel-iot-devkit/sample-videos) (Intel Corporation, лицензия [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)): `store-aisle-detection.mp4`, `people-detection.mp4`, `one-by-one-person-detection.mp4`. Кадры сохранены без изменений, кроме сжатия JPEG, ролик `store_aisle_5_people.mp4` — каждый шестой кадр отрезка 1960–2140 исходного видео. Людей на каждом кадре отметили вручную.
+
+| Файл | Людей | Что проверяет |
+|---|---:|---|
+| `store-aisle-detection_00392.jpg` | 1 | Человек у края кадра, видна половина |
+| `store-aisle-detection_01176.jpg` | 3 | Люди близко друг к другу у полки |
+| `store-aisle-detection_01960.jpg` | 5 | Ближние и дальние фигуры, частичное перекрытие |
+| `store-aisle-detection_02744.jpg` | 4 | Один человек присел |
+| `store-aisle-detection_03528.jpg` | 5 | Дальний ряд у стеллажей |
+| `people-detection_00298.jpg` | 0 | Пустой зал, камера «рыбий глаз» |
+| `people-detection_00536.jpg` | 1 | Человек в движении, искажение объектива |
+| `one-by-one-person-detection_00697.jpg` | 1 | Видна только нога у края кадра |
+| `store_aisle_5_people.mp4` | 5 | Загрузка видео оператором: 8 кадров, медиана |

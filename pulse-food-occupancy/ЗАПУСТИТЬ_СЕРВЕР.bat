@@ -10,7 +10,7 @@ if not exist ".venv\Scripts\python.exe" (
         py -3.12 -m venv .venv || exit /b 1
     )
 )
-.\.venv\Scripts\python.exe -c "import fastapi, uvicorn, multipart, numpy, PIL, onnxruntime, pgserver, psycopg, sqlalchemy, alembic, pydantic_settings, jwt, cryptography, tzdata, pywebpush, py_vapid" 2>nul
+.\.venv\Scripts\python.exe -c "import fastapi, uvicorn, multipart, numpy, PIL, onnxruntime, cv2, pgserver, psycopg, sqlalchemy, alembic, pydantic_settings, jwt, cryptography, tzdata, pywebpush, py_vapid; raise SystemExit(not ((4,10) <= tuple(map(int, cv2.__version__.split('.')[:2])) < (5,0)))" 2>nul
 if errorlevel 1 (
     echo Устанавливаю зависимости для сервера, предзаказа и проверки камеры...
     .\.venv\Scripts\python.exe -m pip install -r requirements.txt || exit /b 1

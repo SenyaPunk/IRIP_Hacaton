@@ -16,7 +16,7 @@ if errorlevel 1 (
     echo Для проверки интерфейса установите Node.js 22 или новее.
     set "result=1"
 ) else (
-    node --test tests/test_camera_count.mjs tests/test_order_cart.mjs tests/test_food_access.mjs
+    node --test tests/test_camera_count.mjs tests/test_order_cart.mjs tests/test_food_access.mjs tests/test_food_labels.mjs
     if errorlevel 1 set "result=1"
 )
 echo.

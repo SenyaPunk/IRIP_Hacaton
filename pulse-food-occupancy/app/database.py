@@ -2,14 +2,13 @@ import hashlib
 import secrets
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from typing import Iterator, Optional
 
 from app import config
 from app.config import DB_PATH
-from app.models import compute_status
-from app.time_utils import moscow_now, moscow_now_iso, parse_moscow_time
+from app.models import compute_status, now_iso, now_local, parse_time
 
 
 def _hash_password(password: str, *, salt: str | None = None, rounds: int = 600_000) -> str:
@@ -30,13 +29,18 @@ def _password_matches(password: str, stored: str) -> bool:
 
 def _configure_staff(conn: sqlite3.Connection) -> None:
     """Пароль оператора сохраняется при перезапуске без переменной окружения."""
-    if config.FOOD_STAFF_PASSWORD is None:
-        return
-    password = config.FOOD_STAFF_PASSWORD.strip()
-    if not 2 <= len(password) <= 64:
+    password = (config.FOOD_STAFF_PASSWORD or "").strip()
+    if config.PUBLIC_MODE and (not password or password == "staff123"):
+        raise ValueError("Для публичного запуска задайте отдельный пароль оператора в FOOD_STAFF_PASSWORD.")
+    if config.FOOD_STAFF_PASSWORD is not None and not 2 <= len(password) <= 64:
         raise ValueError("FOOD_STAFF_PASSWORD должен содержать от 2 до 64 символов")
     row = conn.execute("SELECT password_hash FROM users WHERE username = 'staff'").fetchone()
-    if row and not _password_matches(password, row["password_hash"]):
+    if not row:
+        conn.execute(
+            "INSERT INTO users(username, password_hash, display_name, role) VALUES ('staff', ?, ?, 'staff')",
+            (_hash_password(password or "staff123"), "Оператор буфета"),
+        )
+    elif password and not _password_matches(password, row["password_hash"]):
         conn.execute("UPDATE users SET password_hash = ? WHERE username = 'staff'", (_hash_password(password),))
         conn.execute("DELETE FROM sessions WHERE username = 'staff'")
 
@@ -111,22 +115,69 @@ def init_db(db_path: Optional[Path] = None) -> None:
 
             CREATE INDEX IF NOT EXISTS idx_logs_canteen_dow_hour
                 ON occupancy_logs(canteen_id, day_of_week, hour);
+
+            CREATE TABLE IF NOT EXISTS meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
             """
         )
+        _migrate_columns(conn)
         _seed_if_empty(conn)
         _upgrade_v78_points(conn)
+        _refresh_demo_history(conn)
         _configure_staff(conn)
+        _prune(conn)
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _migrate_columns(conn: sqlite3.Connection) -> None:
+    """Обновление сессий и столбцов прошлых стендов."""
+    # Ранее token_urlsafe(24) хранился открыто (32 символа). SHA-256 в hex занимает 64.
+    old_tokens = conn.execute("SELECT token FROM sessions WHERE length(token) = 32").fetchall()
+    conn.executemany(
+        "UPDATE sessions SET token = ? WHERE token = ?",
+        [(session_hash(row["token"]), row["token"]) for row in old_tokens],
+    )
+    canteens = _columns(conn, "canteens")
+    for name, ddl in (
+        ("position", "INTEGER NOT NULL DEFAULT 100"),
+        ("queue", "INTEGER CHECK(queue >= 0)"),
+        ("queue_source", "TEXT"),
+        ("queue_updated_at", "TEXT"),
+    ):
+        if name not in canteens:
+            conn.execute(f"ALTER TABLE canteens ADD COLUMN {name} {ddl}")
+    logs = _columns(conn, "occupancy_logs")
+    if "minute" not in logs:
+        conn.execute("ALTER TABLE occupancy_logs ADD COLUMN minute INTEGER NOT NULL DEFAULT 0")
+        # Минуту прошлых замеров берём из времени записи «2026-12-15T12:34:56».
+        conn.execute(
+            "UPDATE occupancy_logs SET minute = CAST(substr(recorded_at, 15, 2) AS INTEGER) "
+            "WHERE length(recorded_at) >= 16"
+        )
+    if "queue" not in logs:
+        conn.execute("ALTER TABLE occupancy_logs ADD COLUMN queue INTEGER")
+
+
+def _prune(conn: sqlite3.Connection) -> None:
+    """Замеры старше полугода и истёкшие сессии не нужны. Придуманную историю не трогаем."""
+    border = (now_local() - timedelta(days=config.KEEP_LOGS_DAYS)).isoformat(timespec="seconds")
+    conn.execute("DELETE FROM occupancy_logs WHERE source != 'historical_seed' AND recorded_at < ?", (border,))
+    expired = (now_local() - timedelta(hours=config.SESSION_TTL_HOURS)).isoformat(timespec="seconds")
+    conn.execute("DELETE FROM sessions WHERE created_at < ?", (expired,))
 
 
 def _seed_if_empty(conn: sqlite3.Connection) -> None:
-    user_count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-    if user_count == 0:
-        conn.executemany(
-            "INSERT INTO users(username, password_hash, display_name, role) VALUES (?, ?, ?, ?)",
-            [
-                ("student", _hash_password("student123"), "Студент", "student"),
-                ("staff", _hash_password((config.FOOD_STAFF_PASSWORD or "staff123").strip()), "Оператор буфета", "staff"),
-            ],
+    if config.PUBLIC_MODE:
+        conn.execute("DELETE FROM sessions WHERE username = 'student'")
+    elif not conn.execute("SELECT 1 FROM users WHERE username = 'student'").fetchone():
+        conn.execute(
+            "INSERT INTO users(username, password_hash, display_name, role) VALUES ('student', ?, ?, 'student')",
+            (_hash_password("student123"), "Студент"),
         )
 
     campus_count = conn.execute("SELECT COUNT(*) FROM campuses").fetchone()[0]
@@ -142,7 +193,7 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
 
     canteen_count = conn.execute("SELECT COUNT(*) FROM canteens").fetchone()[0]
     if canteen_count == 0:
-        now = moscow_now_iso()
+        now = now_iso()
         seed_canteens = [
             ("v78", "Столовая №1", "Главный корпус, 2 этаж", 120, 46, "camera_sim", now),
             ("v78", "Буфет у главного входа", "Холл 1 этажа, правое крыло", 45, 38, "camera_sim", now),
@@ -158,83 +209,106 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
             seed_canteens,
         )
 
-        # Заполняем реалистичную тестовую историю загруженности для прогноза «Когда людно»
-        # Для точки #4 («Кофейня у ауд. 204 (новая)») оставляем всего 2 замера —
-        # чтобы в демо можно было показать заглушку при недостатке данных!
-        # Профили по часам 9..18 (доля заполненности 0..1)
-        hourly_profiles = {
-            1: V78_PROFILES["Юник (-1 этаж)"],
-            2: V78_PROFILES["Юник (1 этаж)"],
-            3: {9: 0.20, 10: 0.35, 11: 0.50, 12: 0.84, 13: 0.88, 14: 0.65, 15: 0.38, 16: 0.26, 17: 0.18, 18: 0.10},
-            5: {9: 0.30, 10: 0.55, 11: 0.45, 12: 0.78, 13: 0.86, 14: 0.58, 15: 0.34, 16: 0.22, 17: 0.16, 18: 0.10},
-        }
-        rows_to_insert = []
-        canteens_map = {
-            r["id"]: r["capacity"]
-            for r in conn.execute("SELECT id, capacity FROM canteens").fetchall()
-        }
-
-        for canteen_id, profile in hourly_profiles.items():
-            rows_to_insert.extend(_history_rows(canteen_id, canteens_map[canteen_id], profile))
-
-        # Точка #4 — всего 2 замера (меньше MIN_FORECAST_SAMPLES = 5) для демонстрации заглушки
-        if 4 in canteens_map:
-            cap4 = canteens_map[4]
-            monday = _history_start()
-            for hour, occupied in ((12, 4), (13, 6)):
-                stamp = monday.replace(hour=hour).isoformat(timespec="seconds")
-                rows_to_insert.append((4, occupied, cap4, 0, hour, "manual_init", stamp))
-
-        conn.executemany(
-            """
-            INSERT INTO occupancy_logs(canteen_id, occupied, capacity, day_of_week, hour, source, recorded_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            rows_to_insert,
-        )
+        # Точка «Кофейня» — всего 2 замера (меньше MIN_FORECAST_SAMPLES), чтобы в демо была видна заглушка.
+        coffee = conn.execute("SELECT id, capacity FROM canteens WHERE name LIKE 'Кофейня%'").fetchone()
+        if coffee:
+            stamp = now_local().replace(hour=12, minute=0, second=0, microsecond=0)
+            conn.executemany(
+                """
+                INSERT INTO occupancy_logs(canteen_id, occupied, capacity, day_of_week, hour, minute, source, recorded_at)
+                VALUES (?, ?, ?, ?, ?, 0, 'manual_init', ?)
+                """,
+                [(coffee["id"], occupied, coffee["capacity"], 0, hour, stamp.replace(hour=hour).isoformat())
+                 for occupied, hour in ((4, 12), (6, 13))],
+            )
 
 
-# Прежние названия позволяют сохранить привязку камер и историю каждого зала после обновления.
+# Точки питания В-78: прежнее название (для баз прошлых стендов), новое, где находится, мест, порядок.
+# Юник — бывшие кафе этажей 1 и −1 с общим меню. Панадас-кафе, Столовая и столовая корпуса Б — отдельные точки со своим меню.
 V78_POINTS = [
     (("Юник · 1 этаж", "Буфет у главного входа"), "Юник (1 этаж)", "Холл 1 этажа, у главного входа", 45, 1),
-    (("Юник · −1 этаж", "Столовая №1"), "Юник (-1 этаж)", "Этаж -1, у гардероба", 120, 2),
-    ((), "Панда-кафе", "1 этаж, левое крыло", 40, 3),
-    ((), "Столовая", "Этаж -1, центральный зал", 150, 4),
+    (("Юник · −1 этаж", "Столовая №1"), "Юник (-1 этаж)", "Этаж −1, у гардероба", 120, 2),
+    (("Панда-кафе",), "Панадас-кафе", "1 этаж, левое крыло", 40, 3),
+    ((), "Столовая", "Этаж −1, центральный зал", 150, 4),
+    (("Корпус Б",), "Столовая (корпус Б)", "1 этаж, обеденный зал", 80, 5),
 ]
-# При обновлении неполной базы любой из залов В-78 может создаваться впервые.
-V78_PROFILES = {
-    "Юник (1 этаж)": {9: 0.40, 10: 0.68, 11: 0.55, 12: 0.92, 13: 0.60, 14: 0.80, 15: 0.52, 16: 0.35, 17: 0.20, 18: 0.12},
+# Доля занятых мест по часам 9..18 для придуманной истории «Когда людно».
+DEMO_PROFILES = {
     "Юник (-1 этаж)": {9: 0.25, 10: 0.42, 11: 0.58, 12: 0.90, 13: 0.72, 14: 0.85, 15: 0.48, 16: 0.30, 17: 0.22, 18: 0.15},
-    "Панда-кафе": {9: 0.15, 10: 0.30, 11: 0.55, 12: 0.95, 13: 0.80, 14: 0.70, 15: 0.45, 16: 0.35, 17: 0.25, 18: 0.15},
+    "Юник (1 этаж)": {9: 0.40, 10: 0.68, 11: 0.55, 12: 0.92, 13: 0.60, 14: 0.80, 15: 0.52, 16: 0.35, 17: 0.20, 18: 0.12},
+    "Столовая корпуса С-20": {9: 0.20, 10: 0.35, 11: 0.50, 12: 0.84, 13: 0.88, 14: 0.65, 15: 0.38, 16: 0.26, 17: 0.18, 18: 0.10},
+    "Буфет МП-1": {9: 0.30, 10: 0.55, 11: 0.45, 12: 0.78, 13: 0.86, 14: 0.58, 15: 0.34, 16: 0.22, 17: 0.16, 18: 0.10},
+    "Панадас-кафе": {9: 0.15, 10: 0.30, 11: 0.55, 12: 0.95, 13: 0.80, 14: 0.70, 15: 0.45, 16: 0.35, 17: 0.25, 18: 0.15},
     "Столовая": {9: 0.20, 10: 0.25, 11: 0.45, 12: 0.92, 13: 0.95, 14: 0.75, 15: 0.40, 16: 0.25, 17: 0.15, 18: 0.10},
+    "Столовая (корпус Б)": {9: 0.18, 10: 0.32, 11: 0.50, 12: 0.88, 13: 0.84, 14: 0.62, 15: 0.42, 16: 0.30, 17: 0.20, 18: 0.12},
 }
 DAY_MULTIPLIERS = {0: 1.00, 1: 0.96, 2: 1.04, 3: 0.98, 4: 0.85, 5: 0.55}
+# Перемены РТУ МИРЭА (минуты от полуночи): короткие по 10 минут и две большие по 30.
+BREAKS = [(10 * 60 + 30, 10 * 60 + 40, 0.15), (12 * 60 + 10, 12 * 60 + 40, 0.40),
+          (14 * 60 + 10, 14 * 60 + 20, 0.15), (15 * 60 + 50, 16 * 60 + 20, 0.35),
+          (17 * 60 + 50, 18 * 60, 0.10)]
+DEMO_HISTORY_VERSION = "2"
 
 
-def _history_start() -> datetime:
-    """Понедельник первой из двух полных учебных недель перед текущей."""
-    now = moscow_now()
-    return (now - timedelta(days=14 + now.weekday())).replace(hour=0, minute=15, second=0, microsecond=0)
+def demo_ratio(profile: dict[int, float], start_minute: int, slot: int = 15) -> float:
+    """Загрузка отрезка: средняя за час, на переменах выше, во время пар чуть ниже."""
+    base = profile[start_minute // 60]
+    boost = 0.0
+    for begin, end, extra in BREAKS:
+        overlap = max(0, min(end, start_minute + slot) - max(begin, start_minute))
+        boost += extra * overlap / slot
+    return base * (0.85 + boost)
 
 
 def _history_rows(canteen_id: int, capacity: int, profile: dict[int, float]) -> list[tuple]:
-    """По два замера на каждый час учебного дня за две прошлые недели: «Когда людно» работает сразу."""
-    rows, base_dt = [], _history_start()
+    """Два прошлых учебных дня на каждый день недели, замер на каждые 15 минут с 9:00 до 19:00."""
+    rows = []
+    today = now_local().replace(second=0, microsecond=0)
     for dow, mult in DAY_MULTIPLIERS.items():
-        for hour, ratio in profile.items():
-            for week_idx, jitter in enumerate((-0.04, 0.04)):
-                occ = max(0, min(int(round(capacity * max(0.05, min(0.98, ratio * mult + jitter)))), capacity))
-                rec_dt = base_dt + timedelta(days=dow + week_idx * 7, hours=hour)
-                rows.append((canteen_id, occ, capacity, dow, hour, "historical_seed",
-                             rec_dt.isoformat(timespec="seconds")))
+        # Тот же день недели одну и две недели назад.
+        day = today - timedelta(days=(today.weekday() - dow) % 7 or 7)
+        for week_idx, jitter in enumerate((-0.04, 0.04)):
+            date = day - timedelta(days=7 * week_idx)
+            for start in range(9 * 60, 19 * 60, config.FORECAST_SLOT_MINUTES):
+                ratio = demo_ratio(profile, start, config.FORECAST_SLOT_MINUTES) * mult + jitter
+                occ = max(0, min(int(round(capacity * max(0.04, min(0.97, ratio)))), capacity))
+                stamp = date.replace(hour=start // 60, minute=start % 60 + 7)
+                rows.append((canteen_id, occ, capacity, dow, stamp.hour, stamp.minute, "historical_seed",
+                             stamp.isoformat(timespec="seconds")))
     return rows
 
 
+def _refresh_demo_history(conn: sqlite3.Connection) -> None:
+    """Придуманная история с шагом 15 минут. Старую почасовую заменяем один раз; настоящие замеры не трогаем."""
+    row = conn.execute("SELECT value FROM meta WHERE key = 'demo_history'").fetchone()
+    if row and row["value"] == DEMO_HISTORY_VERSION:
+        # При первом запуске без примеров версия записывалась даже для пустой истории.
+        if not config.DEMO_HISTORY or conn.execute(
+            "SELECT 1 FROM occupancy_logs WHERE source = 'historical_seed' LIMIT 1"
+        ).fetchone():
+            return
+    conn.execute("DELETE FROM occupancy_logs WHERE source = 'historical_seed'")
+    if config.DEMO_HISTORY:
+        for canteen in conn.execute("SELECT id, name, capacity FROM canteens").fetchall():
+            profile = DEMO_PROFILES.get(canteen["name"])
+            if profile:
+                conn.executemany(
+                    """
+                    INSERT INTO occupancy_logs(canteen_id, occupied, capacity, day_of_week, hour, minute, source,
+                                               recorded_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    _history_rows(canteen["id"], canteen["capacity"], profile),
+                )
+    conn.execute(
+        "INSERT INTO meta(key, value) VALUES ('demo_history', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (DEMO_HISTORY_VERSION,),
+    )
+
+
 def _upgrade_v78_points(conn: sqlite3.Connection) -> None:
-    """Переименовать кафе В-78 в «Юник» и добавить Панда-кафе и Столовую. Повторный запуск ничего не меняет."""
-    columns = {row["name"] for row in conn.execute("PRAGMA table_info(canteens)")}
-    if "position" not in columns:
-        conn.execute("ALTER TABLE canteens ADD COLUMN position INTEGER NOT NULL DEFAULT 100")
+    """Переименовать кафе В-78 в «Юник» и добавить Панадас-кафе, Столовую и столовую корпуса Б. Повторный запуск ничего не меняет."""
     if conn.execute("SELECT 1 FROM campuses WHERE id = 'v78'").fetchone() is None:
         return
     for previous, name, hint, capacity, position in V78_POINTS:
@@ -252,63 +326,88 @@ def _upgrade_v78_points(conn: sqlite3.Connection) -> None:
             INSERT INTO canteens(campus_id, name, location_hint, capacity, occupied, source, updated_at, position)
             VALUES ('v78', ?, ?, ?, ?, 'camera_sim', ?, ?)
             """,
-            (name, hint, capacity, occupied, moscow_now_iso(), position),
+            (name, hint, capacity, occupied, now_iso(), position),
         )
-        conn.executemany(
-            """
-            INSERT INTO occupancy_logs(canteen_id, occupied, capacity, day_of_week, hour, source, recorded_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            _history_rows(cur.lastrowid, capacity, V78_PROFILES[name]),
+        profile = DEMO_PROFILES.get(name)
+        if profile and config.DEMO_HISTORY:
+            conn.executemany(
+                """
+                INSERT INTO occupancy_logs(canteen_id, occupied, capacity, day_of_week, hour, minute, source,
+                                           recorded_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                _history_rows(cur.lastrowid, capacity, profile),
+            )
+
+
+def session_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _new_session(conn: sqlite3.Connection, user: dict) -> dict:
+    token = secrets.token_urlsafe(32)
+    conn.execute(
+        "INSERT INTO sessions(token, username, created_at) VALUES (?, ?, ?)",
+        (session_hash(token), user["username"], now_iso()),
+    )
+    return {"token": token, "user": user}
+
+
+def register_student(username: str, password: str, display_name: str, db_path: Optional[Path] = None) -> Optional[dict]:
+    """Создать личную запись и первую сессию в одной транзакции. При повторе адреса вернуть None."""
+    user = {"username": username.strip().lower(), "display_name": display_name, "role": "student"}
+    password_hash = _hash_password(password)
+    with get_conn(db_path) as conn:
+        inserted = conn.execute(
+            "INSERT INTO users(username, password_hash, display_name, role) VALUES (?, ?, ?, 'student') "
+            "ON CONFLICT(username) DO NOTHING",
+            (user["username"], password_hash, display_name),
         )
+        return _new_session(conn, user) if inserted.rowcount else None
 
 
 def authenticate_user(username: str, password: str, db_path: Optional[Path] = None) -> Optional[dict]:
+    username = username.strip().lower()
     with get_conn(db_path) as conn:
         row = conn.execute(
             "SELECT username, password_hash, display_name, role FROM users WHERE username = ?",
             (username,),
         ).fetchone()
-        if not row:
+        if not row or (config.PUBLIC_MODE and username == "student"):
+            # Не выдавать отсутствующий адрес мгновенным ответом.
+            _hash_password(password)
             return None
         if not _password_matches(password, row["password_hash"]):
             return None
-        token = secrets.token_urlsafe(24)
-        conn.execute(
-            "INSERT INTO sessions(token, username, created_at) VALUES (?, ?, ?)",
-            (token, row["username"], moscow_now_iso()),
-        )
-        return {
-            "token": token,
-            "user": {
-                "username": row["username"],
-                "display_name": row["display_name"],
-                "role": row["role"],
-            },
-        }
+        return _new_session(conn, {key: row[key] for key in ("username", "display_name", "role")})
 
 
 def get_user_by_token(token: str, db_path: Optional[Path] = None) -> Optional[dict]:
     if not token:
         return None
+    digest = session_hash(token)
     with get_conn(db_path) as conn:
         row = conn.execute(
             """
-            SELECT u.username, u.display_name, u.role
+            SELECT u.username, u.display_name, u.role, s.created_at
             FROM sessions s
             JOIN users u ON u.username = s.username
             WHERE s.token = ?
             """,
-            (token,),
+            (digest,),
         ).fetchone()
         if not row:
             return None
-        return dict(row)
+        expired = now_local() - parse_time(row["created_at"]) >= timedelta(hours=config.SESSION_TTL_HOURS)
+        if expired or (config.PUBLIC_MODE and row["username"] == "student"):
+            conn.execute("DELETE FROM sessions WHERE token = ?", (digest,))
+            return None
+        return {key: row[key] for key in ("username", "display_name", "role")}
 
 
 def delete_session(token: str, db_path: Optional[Path] = None) -> None:
     with get_conn(db_path) as conn:
-        conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+        conn.execute("DELETE FROM sessions WHERE token = ?", (session_hash(token),))
 
 
 def list_campuses(db_path: Optional[Path] = None) -> list[dict]:
@@ -317,10 +416,40 @@ def list_campuses(db_path: Optional[Path] = None) -> list[dict]:
         return [dict(r) for r in rows]
 
 
-def _format_canteen_row(row: sqlite3.Row, active_stream_ids: set[int]) -> dict:
+Streams = Optional[dict[int, dict] | set[int]]
+
+
+def _streams(value: Streams) -> dict[int, dict]:
+    """Состояние камер по точкам. Старый вызов передавал только номера точек с активным потоком."""
+    if not value:
+        return {}
+    if isinstance(value, dict):
+        return value
+    return {canteen_id: {} for canteen_id in value}
+
+
+def _age(value: str | None, now) -> Optional[int]:
+    if not value:
+        return None
+    try:
+        return max(0, int((now - parse_time(value)).total_seconds()))
+    except ValueError:
+        return None
+
+
+def _format_canteen_row(row: sqlite3.Row, streams: dict[int, dict], now=None) -> dict:
+    now = now or now_local()
     cap = max(1, int(row["capacity"]))
     occ = max(0, min(int(row["occupied"]), cap))
     status, label, pct = compute_status(occ, cap)
+    stream = streams.get(row["id"])
+    age = _age(row["updated_at"], now) or 0
+    # Камера работает и шлёт кадры — данные свежие, даже если число давно не менялось.
+    stale = age > config.OCCUPANCY_STALE_SEC and not (stream and stream.get("state") == "ok")
+    queue_age = _age(row["queue_updated_at"], now)
+    queue = row["queue"]
+    if queue is None or queue_age is None or queue_age > config.QUEUE_STALE_SEC:
+        queue = None
     return {
         "id": row["id"],
         "campus_id": row["campus_id"],
@@ -334,60 +463,51 @@ def _format_canteen_row(row: sqlite3.Row, active_stream_ids: set[int]) -> dict:
         "status": status,
         "status_label": label,
         "source": row["source"],
-        "stream_active": row["id"] in active_stream_ids,
-        "updated_at": parse_moscow_time(row["updated_at"]).isoformat(),
+        "stream_active": stream is not None,
+        "updated_at": parse_time(row["updated_at"]).isoformat(timespec="seconds"),
+        "age_sec": age,
+        "stale": stale,
+        "queue": queue,
+        "queue_age_sec": queue_age if queue is not None else None,
+        "queue_updated_at": parse_time(row["queue_updated_at"]).isoformat(timespec="seconds") if queue is not None else None,
+        "stream_state": stream.get("state") if stream else None,
+        "stream_message": stream.get("message") if stream else None,
+        "streams": sorted(stream.get("targets", [])) if stream else [],
     }
+
+
+CANTEEN_QUERY = """
+    SELECT c.*, p.code AS campus_code
+    FROM canteens c
+    JOIN campuses p ON p.id = c.campus_id
+"""
 
 
 def list_canteens(
     campus_id: Optional[str] = None,
-    active_stream_ids: Optional[set[int]] = None,
+    active_stream_ids: Streams = None,
     db_path: Optional[Path] = None,
 ) -> list[dict]:
-    active = active_stream_ids or set()
+    streams = _streams(active_stream_ids)
+    now = now_local()
     with get_conn(db_path) as conn:
         if campus_id:
-            rows = conn.execute(
-                """
-                SELECT c.*, p.code AS campus_code
-                FROM canteens c
-                JOIN campuses p ON p.id = c.campus_id
-                WHERE c.campus_id = ?
-                ORDER BY c.position, c.id
-                """,
-                (campus_id,),
-            ).fetchall()
+            rows = conn.execute(CANTEEN_QUERY + " WHERE c.campus_id = ? ORDER BY c.position, c.id", (campus_id,))
         else:
-            rows = conn.execute(
-                """
-                SELECT c.*, p.code AS campus_code
-                FROM canteens c
-                JOIN campuses p ON p.id = c.campus_id
-                ORDER BY c.campus_id, c.position, c.id
-                """
-            ).fetchall()
-        return [_format_canteen_row(r, active) for r in rows]
+            rows = conn.execute(CANTEEN_QUERY + " ORDER BY c.campus_id, c.position, c.id")
+        return [_format_canteen_row(r, streams, now) for r in rows.fetchall()]
 
 
 def get_canteen(
     canteen_id: int,
-    active_stream_ids: Optional[set[int]] = None,
+    active_stream_ids: Streams = None,
     db_path: Optional[Path] = None,
 ) -> Optional[dict]:
-    active = active_stream_ids or set()
     with get_conn(db_path) as conn:
-        row = conn.execute(
-            """
-            SELECT c.*, p.code AS campus_code
-            FROM canteens c
-            JOIN campuses p ON p.id = c.campus_id
-            WHERE c.id = ?
-            """,
-            (canteen_id,),
-        ).fetchone()
+        row = conn.execute(CANTEEN_QUERY + " WHERE c.id = ?", (canteen_id,)).fetchone()
         if not row:
             return None
-        return _format_canteen_row(row, active)
+        return _format_canteen_row(row, _streams(active_stream_ids))
 
 
 def create_canteen(
@@ -401,13 +521,12 @@ def create_canteen(
         campus = conn.execute("SELECT id FROM campuses WHERE id = ?", (campus_id,)).fetchone()
         if not campus:
             return None
-        now = moscow_now_iso()
         cur = conn.execute(
             """
             INSERT INTO canteens(campus_id, name, location_hint, capacity, occupied, source, updated_at)
             VALUES (?, ?, ?, ?, 0, 'created', ?)
             """,
-            (campus_id, name, location_hint, capacity, now),
+            (campus_id, name, location_hint, capacity, now_iso()),
         )
         new_id = cur.lastrowid
     return get_canteen(int(new_id), db_path=db_path)
@@ -419,32 +538,46 @@ def update_canteen_occupancy(
     source: str,
     record_log: bool = True,
     db_path: Optional[Path] = None,
+    *,
+    target: str = "hall",
 ) -> Optional[dict]:
     """
-    Обновляет число занятых мест с жёстким ограничением границ:
-    0 <= occupied <= capacity.
-    В БД записывается только обезличенное число (без фото и ПДн).
+    Записывает замер. target="hall" — занятые места (0 <= occupied <= capacity),
+    target="queue" — люди в очереди у кассы. В БД попадает только обезличенное число.
+    В историю пишется замер зала вместе с текущей очередью, если она свежая.
     """
-    now_dt = moscow_now()
-    now_iso = now_dt.isoformat(timespec="seconds")
+    now_dt = now_local()
+    stamp = now_dt.isoformat(timespec="seconds")
     with get_conn(db_path) as conn:
-        row = conn.execute("SELECT id, capacity FROM canteens WHERE id = ?", (canteen_id,)).fetchone()
+        row = conn.execute(
+            "SELECT id, capacity, queue, queue_updated_at FROM canteens WHERE id = ?", (canteen_id,)
+        ).fetchone()
         if not row:
             return None
-        cap = max(1, int(row["capacity"]))
-        clamped = max(0, min(int(raw_detected_people), cap))
-        conn.execute(
-            "UPDATE canteens SET occupied = ?, source = ?, updated_at = ? WHERE id = ?",
-            (clamped, source, now_iso, canteen_id),
-        )
-        if record_log:
+        if target == "queue":
+            queue = max(0, min(int(raw_detected_people), config.MAX_QUEUE))
             conn.execute(
-                """
-                INSERT INTO occupancy_logs(canteen_id, occupied, capacity, day_of_week, hour, source, recorded_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (canteen_id, clamped, cap, now_dt.weekday(), now_dt.hour, source, now_iso),
+                "UPDATE canteens SET queue = ?, queue_source = ?, queue_updated_at = ? WHERE id = ?",
+                (queue, source, stamp, canteen_id),
             )
+        else:
+            cap = max(1, int(row["capacity"]))
+            clamped = max(0, min(int(raw_detected_people), cap))
+            conn.execute(
+                "UPDATE canteens SET occupied = ?, source = ?, updated_at = ? WHERE id = ?",
+                (clamped, source, stamp, canteen_id),
+            )
+            if record_log:
+                queue_age = _age(row["queue_updated_at"], now_dt)
+                queue = row["queue"] if queue_age is not None and queue_age <= config.QUEUE_STALE_SEC else None
+                conn.execute(
+                    """
+                    INSERT INTO occupancy_logs(canteen_id, occupied, capacity, day_of_week, hour, minute, queue,
+                                               source, recorded_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (canteen_id, clamped, cap, now_dt.weekday(), now_dt.hour, now_dt.minute, queue, source, stamp),
+                )
     return get_canteen(canteen_id, db_path=db_path)
 
 
@@ -453,15 +586,15 @@ def update_canteen_capacity(
     new_capacity: int,
     db_path: Optional[Path] = None,
 ) -> Optional[dict]:
-    """Меняет вместимость точки и при необходимости подрезает occupied <= new_capacity."""
-    now_iso = moscow_now_iso()
+    """Меняет вместимость точки и при необходимости подрезает occupied <= new_capacity.
+    Время замера не трогаем: смена числа мест не делает старый замер свежим."""
     with get_conn(db_path) as conn:
         row = conn.execute("SELECT id, occupied FROM canteens WHERE id = ?", (canteen_id,)).fetchone()
         if not row:
             return None
         clamped_occ = max(0, min(int(row["occupied"]), new_capacity))
         conn.execute(
-            "UPDATE canteens SET capacity = ?, occupied = ?, updated_at = ? WHERE id = ?",
-            (new_capacity, clamped_occ, now_iso, canteen_id),
+            "UPDATE canteens SET capacity = ?, occupied = ? WHERE id = ?",
+            (new_capacity, clamped_occ, canteen_id),
         )
     return get_canteen(canteen_id, db_path=db_path)

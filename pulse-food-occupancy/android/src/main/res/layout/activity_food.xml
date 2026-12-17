@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/screen" android:layout_width="match_parent"
+    android:layout_height="match_parent" android:background="@color/surface">
+
+    <WebView android:id="@+id/web" android:layout_width="match_parent"
+        android:layout_height="match_parent" android:background="@color/surface" />
+
+    <LinearLayout android:id="@+id/message" android:visibility="gone"
+        android:layout_width="match_parent" android:layout_height="match_parent"
+        android:gravity="center" android:padding="28dp"
+        android:orientation="vertical" android:background="@color/surface">
+        <TextView android:id="@+id/title" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:textSize="21sp"
+            android:gravity="center" android:textColor="#EEEEEE" android:fontFamily="sans-serif-medium"
+            android:accessibilityLiveRegion="polite" />
+        <TextView android:id="@+id/hint" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:layout_marginTop="10dp"
+            android:gravity="center" android:textSize="15sp" android:textColor="#BFBFBF" />
+        <Button android:id="@+id/retry" android:layout_width="190dp"
+            android:layout_height="48dp" android:layout_marginTop="26dp"
+            android:text="@string/retry" android:textColor="#FFFFFF" android:textSize="15sp"
+            android:background="@drawable/retry_button" android:textAllCaps="false" />
+    </LinearLayout>
+
+    <ProgressBar android:id="@+id/progress" style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="match_parent" android:layout_height="4dp"
+        android:contentDescription="@string/loading" android:progressTint="@color/link" />
+</FrameLayout>

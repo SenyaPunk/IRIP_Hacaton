@@ -22,6 +22,8 @@
   --red: #ff7875;
 }
 * { box-sizing: border-box }
+/* Место под полосу прокрутки занято всегда: страница не сдвигается вбок, когда меняется её высота. */
+html { scrollbar-gutter: stable }
 [hidden] { display: none !important }
 body { margin: 0; background: var(--page); color: var(--text); font: 400 14px/22px Onest, "Segoe UI", sans-serif }
 body:has(dialog[open]) { overflow: hidden }
@@ -48,7 +50,8 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .brand img { width: 32px; height: 32px; object-fit: contain }
 .nav .selected { background: var(--primary) }
 .nav .scanner { display: none }
-.nav .profile { margin-left: auto; gap: 6px; padding-right: 0; color: var(--link) }
+.nav .profile { margin-left: auto; gap: 6px; padding-right: 0; color: var(--link); min-width: 0 }
+#roleLabel { max-width: 172px; overflow: hidden; text-overflow: ellipsis }
 .breadcrumb { display: flex; align-items: center; height: 54px }
 .breadcrumb:has(span:not([hidden])) a { color: var(--muted) }
 .breadcrumb span:before { content: "/"; margin: 0 6px; color: #777 }
@@ -71,26 +74,25 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .foodTile .foodBadge.ask::before { background: var(--red) }
 
 /* Питание */
-.foodTitle, .tools, .btn, .close, .back, .inline, .dialogHead, .cameraResult, .cameraActions { display: flex; align-items: center }
-.toolbar { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 16px }
-.foodTitle { gap: 10px }
+.toolbar, .foodTitle, .btn, .close, .back, .inline, .dialogHead, .cameraResult, .cameraActions { display: flex; align-items: center }
+.toolbar { gap: 8px }
+.toolbar > button, .foodTitle { flex: none }
+.foodTitle { gap: 10px; margin-right: auto }
 .toolbar h1 { font-size: 14px; line-height: 22px }
 .back { padding-block: 8px }
-.tools { grid-area: 1 / -2; justify-self: end; gap: 8px }
-#staffEntry span:not(:first-child) { display: none }
 .btn, .close { justify-content: center; gap: 8px; white-space: nowrap; border-radius: 6px; min-height: 32px; padding: 4px 15px }
 .btn { border: 1px solid var(--border); background: var(--surface) }
 .square, .close { width: 32px; padding: 0 }
 .square .icon, .close .icon { width: 18px; height: 18px }
 .btn.primary { color: white; border-color: var(--primary); background: var(--primary) }
 .link { color: var(--link); text-align: center }
-#campusPicker { position: relative; justify-self: center; min-width: 0; max-width: 100% }
+#campusPicker { position: relative; min-width: 0 }
 #changeCampus { max-width: 100% }
 #campusShort { display: none }
 #campusAddress, #campusShort { overflow: hidden; text-overflow: ellipsis }
 #changeCampus .icon { width: 14px; height: 14px; transform: rotate(90deg) }
 #campusOptions {
-  position: absolute; top: calc(100% + 2px); left: 50%; transform: translateX(-50%); z-index: 2;
+  position: absolute; top: calc(100% + 2px); right: 0; z-index: 2;
   width: max-content; min-width: 100%; max-width: calc(100vw - 32px); padding: 4px;
   background: var(--raised); border: 1px solid var(--border); border-radius: 10px;
   text-align: left; overflow-wrap: anywhere;
@@ -120,10 +122,12 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
   color: var(--muted); border-radius: 6px; -webkit-tap-highlight-color: transparent;
 }
 #foodSections a[aria-current=location] { color: var(--text) }
-#foodPages { position: relative; overflow: clip; min-height: max(280px, 100dvh - 320px) }
-#foodPages > section { transform: translateX(calc((var(--page-index, 0) - var(--position)) * 100%)) }
+/* Рамка фокуса рисуется снаружи поля: запас 6px по краям, чтобы обрезка соседней страницы её не съедала. */
+#foodPages { position: relative; display: flow-root; overflow: clip; min-height: max(280px, 100dvh - 320px); margin-inline: -6px }
+#foodPages > section { padding-inline: 6px; transform: translateX(calc((var(--page-index, 0) - var(--position)) * 100%)) }
 #foodPages > section[inert] { position: absolute; inset: 0 0 auto }
-#orderPanel { --page-index: 1 }
+/* Меню и «Мои заказы» начинаются с разных отступов: отступ остаётся внутри панели, страница не смещается. */
+#orderPanel { --page-index: 1; display: flow-root }
 #foodPages .place:focus-visible { outline-offset: -2px }
 #campusContent.swiping { user-select: none; cursor: grabbing }
 .layout { display: grid; grid-template-columns: 1fr 1fr; gap: 28px }
@@ -139,15 +143,18 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .placeHead { gap: 12px; align-items: flex-start }
 .placeText { flex: 1; min-width: 0; overflow-wrap: anywhere }
 .placeText strong { font-size: 15px }
-.placeFloor { color: var(--muted); font-size: 0.9em; font-weight: 400; white-space: nowrap }
 .placeText small { font-size: 13px; color: var(--muted); display: block; line-height: 20px; margin-top: 2px }
+.placeFloor { color: var(--muted); font-size: 0.9em; font-weight: 400; white-space: nowrap }
 .free, .moderate { --status: var(--green) }
 .busy { --status: var(--red) }
+.stale { --status: var(--muted) }
 .badge { color: var(--status); font-size: 12px; line-height: 20px; border-radius: 4px; background: color-mix(in srgb,var(--status) 11%,transparent); padding: 0 7px }
 .track { display: block; background: #303030; height: 6px; border-radius: 4px; overflow: hidden }
-.track i { display: block; background: var(--status); height: 100%; border-radius: inherit }
+.track i { display: block; background: var(--status); height: 100%; border-radius: inherit; transition: width .4s ease, background-color .4s ease }
 .placeFoot { justify-content: space-between; gap: 6px; flex-wrap: wrap; color: var(--gray); font-size: 13px; line-height: 18px }
 .forecastLink { margin-left: auto; color: var(--link); gap: 4px; font-weight: 500 }
+.placeNow { color: var(--text); font-weight: 500 }
+.placeFresh { display: block; margin-top: -6px; font-size: 12px; line-height: 16px; color: var(--muted) }
 .forecastLink .icon:last-child { width: 13px }
 #forecastSide { position: sticky; top: 0; align-self: start }
 #days { margin: 16px 0 24px }
@@ -157,13 +164,20 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .chart:before { content: ""; position: absolute; inset: 8px 0 22px; background: linear-gradient(0deg,#ffffff12 1px,transparent 1px) 0 100%/100% 25%; border-top: 1px solid #ffffff12 }
 .column { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: end; align-items: center; position: relative; font-size: 12px; font-variant-numeric: tabular-nums }
 .column span { line-height: 20px; font-weight: 500 }
-.column i { display: block; min-height: 2px; background: var(--blue); width: 65%; max-width: 38px; border-radius: 4px 4px 0 0 }
+.column i { display: block; min-height: 2px; background: var(--blue); width: 65%; max-width: 38px; border-radius: 4px 4px 0 0; transition: height .3s ease, background-color .3s ease }
 .column.peak i { background: var(--red) }
 .column.quiet i { background: var(--green) }
 .column small { position: absolute; top: 100%; font-size: inherit; line-height: 26px; color: var(--muted) }
+.chart.fine .column span { white-space: nowrap; font-size: 11px; z-index: 1 }
+.chart.fine .column i { width: 72%; border-radius: 2px 2px 0 0 }
+.column.now:after { content: ""; position: absolute; bottom: -5px; width: 5px; height: 5px; border-radius: 50%; background: var(--text) }
 .peak { color: var(--red) }
 .quiet { color: var(--green) }
 #stats p, .hint, #cameraStatus, .staffInfo { color: var(--muted); line-height: 20px }
+#stats > *, #places { transition: opacity .15s }
+#stats[aria-busy=true] > *, #places[aria-busy=true] { opacity: .55; transition-delay: .2s }
+/* График прошлого корпуса прячем, только если новый грузится заметно долго: быстрая смена корпуса не мигает. */
+#forecast.switching :is(#placeName, #freeSeats, #stats) { visibility: hidden; transition: visibility 0s .2s }
 #stats p { font-size: 13px; margin-top: 16px; text-align: center }
 #stats .empty { margin: 32px 0 }
 .empty .icon { display: block; margin: 0 auto 16px; width: 32px; height: 32px }
@@ -171,13 +185,35 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 /* Диалоги профиля, прогноза и проверки */
 dialog { background: var(--raised); border: 1px solid var(--line); padding: 22px 24px; border-radius: 12px; width: min(520px,calc(100% - 32px)); max-width: none; max-height: 90dvh; color: inherit; box-shadow: 0 12px 48px #0006; overscroll-behavior: contain }
 dialog::backdrop { background: #0009 }
+/* Окно растёт вниз от постоянного верха: когда меняется содержимое, оно не прыгает по экрану. */
+dialog:modal { margin-block: max(16px, min(8dvh, 72px)) auto }
+#operator.busy :disabled { opacity: 1; cursor: progress }
+#operator .order-select { padding: 6px 10px }
+#clockForm .order-select { width: 76px; min-height: 34px; padding: 6px 10px }
 .dialogHead { justify-content: space-between; gap: 16px; margin: -4px -6px 16px 0 }
 .dialogHead h2 { font-size: 18px }
 .close { color: #aaa }
 #forecastDialog #placeName { font-size: 14px; color: #c0c0c0 }
 #accountDialog { width: min(408px,calc(100% - 32px)) }
-#login { display: grid; gap: 14px }
-#login input { display: block; margin-top: 4px; font-size: 16px }
+#accountModes { background: var(--surface); margin-bottom: 16px }
+#accountModes button { flex: 1; padding-inline: 4px; min-height: 36px }
+#login { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px }
+#login input { display: block; margin-top: 5px; font-size: 16px; height: 44px }
+#login input[aria-invalid=true] { border-color: var(--red); outline-color: var(--red) }
+.accountPasswordField { position: relative }
+#login .accountPasswordField input { padding-right: 46px }
+#accountPassword::placeholder { color: var(--muted) }
+#accountPassword::-ms-reveal { display: none }
+#togglePassword { position: absolute; inset: 0 0 0 auto; width: 44px; display: grid; place-items: center; border-radius: 6px; color: var(--gray); outline-offset: -4px }
+#togglePassword .icon { width: 20px; height: 20px }
+#accountPassword[type=password] + button path:last-child { display: none }
+#accountDialog .btn { min-height: 44px; font-weight: 500 }
+#accountSubmit { margin-top: 4px }
+#switchAccountRole { margin-top: 10px; min-height: 42px }
+#accountDialog:has(#switchAccountRole:not([hidden])) { padding-bottom: 12px }
+.accountIdentity { display: flex; align-items: center; gap: 12px; overflow-wrap: anywhere }
+.accountIdentity .icon { width: 40px; height: 40px; padding: 9px; color: var(--link); background: #15325b; border-radius: 50% }
+.accountIdentity strong { font-size: 16px }
 #freeSeats { font-size: 13px; margin-top: 4px }
 .block { width: 100%; margin-top: 16px }
 .notice, #staffMessage { margin-top: 16px; border-radius: 6px; padding: 10px 12px; background: #163424; color: #95deaa; overflow-wrap: anywhere }
@@ -185,7 +221,13 @@ dialog::backdrop { background: #0009 }
 #operator, #cameraDialog { width: min(600px,calc(100% - 32px)) }
 select, input:not([type=file]) { border: 1px solid var(--border); border-radius: 6px; background: var(--surface); width: 100%; min-width: 0; padding: 6px 10px }
 #operator label { display: block; margin-bottom: 6px }
-.fields { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 20px }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 16px; margin-top: 20px }
+.fields input { min-width: 0; flex: 1 }
+.staffInfo.warn { color: #ffd591 }
+#countTarget { margin-bottom: 10px }
+#countTarget button { flex: 1 }
+.sourceActions { flex-wrap: wrap; margin: 12px 0 }
+#cameraTarget { margin: -8px 0 12px }
 .staffInfo { font-size: 13px; margin-top: 6px }
 #operator .divider { margin-bottom: 10px }
 #operatorClock .clockRow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
@@ -194,7 +236,10 @@ select, input:not([type=file]) { border: 1px solid var(--border); border-radius:
 #clockStatus.active { color: var(--link) }
 .clockControls { margin: 6px 0 8px }
 #orderTime { width: 124px; height: 34px; color-scheme: dark; font-variant-numeric: tabular-nums }
+#orderSpeed { width: 76px; height: 34px; padding-block: 0 }
 #restoreTime { min-height: 32px; padding-inline: 5px }
+/* Обе подсказки (обычное и тестовое время) занимают одно место: блоки ниже не прыгают. */
+#clockHint { min-height: 2lh }
 #clockHint.error { color: var(--red) }
 .inline, .cameraActions { gap: 8px }
 .hint + .inline { margin: 14px 0 }
@@ -230,17 +275,24 @@ details form { margin-top: 12px }
   .place[aria-current=true] { background: var(--raised); border-color: #505050 }
 }
 @media (max-width: 991px) {
-  body { background: var(--surface) }
+  html { scrollbar-gutter: auto; background: var(--surface); -webkit-text-size-adjust: 100%; text-size-adjust: 100% }
+  /* Прокрутка заканчивается над навигацией, в том числе под прозрачной панелью Safari. */
+  body:has(> main.wrap) {
+    position: fixed; inset: 0; display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
+    background: var(--surface);
+  }
+  main.wrap { grid-row: 1; overflow-y: auto; scroll-padding-bottom: 24px }
+  body:has(dialog[open]) main.wrap { overflow: hidden }
   .wrap { width: 100% }
   .breadcrumb, .nav .brand, .nav span, #forecastSide { display: none }
-  .shell { position: fixed; inset: auto 0 0; z-index: 3; border-top: 1px solid #ffffff14; padding-bottom: env(safe-area-inset-bottom); border-radius: 8px 8px 0 0 }
+  .shell { grid-row: 2; z-index: 3; border-top: 1px solid #ffffff14; padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); border-radius: 8px 8px 0 0 }
   .nav { height: 71px }
   .nav > *, .nav .profile { flex: 1; margin: 0; padding: 0; justify-content: center; color: rgb(255 255 255 / 45%) }
   .nav .icon { width: 24px; height: 24px }
   .nav .selected { background: none; color: var(--blue) }
   .nav .scanner { display: flex }
   .nav .scanner .icon { box-sizing: content-box; padding: 18px; color: white; background: var(--primary); border-radius: 50%; transform: translateY(-13px); box-shadow: 0 0 0 7px var(--surface), 0 0 0 8px #ffffff0c }
-  .surface { padding: max(16px,env(safe-area-inset-top)) 16px calc(110px + env(safe-area-inset-bottom)); margin: 0; min-height: 100dvh }
+  .surface { padding: max(16px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) 38px max(16px,env(safe-area-inset-left)); margin: 0; min-height: 100% }
   .pageHeading { font-size: 16px }
   .foodTile { font-size: 14px }
   .layout { grid-template-columns: 1fr }
@@ -254,14 +306,16 @@ details form { margin-top: 12px }
 }
 @media (pointer: coarse) {
   #campusOptions button { min-height: 44px }
+  #accountModes button { min-height: 44px }
 }
-@media (max-width: 767px) {
-  #staffEntry span:first-child { display: none }
-  #staffEntry span:nth-child(2) { display: inline }
+@media (max-height: 600px) {
+  #accountDialog:modal { margin-block-start: 8px; max-height: calc(100dvh - 16px); padding-block: 12px }
+  #accountDialog .dialogHead, #accountModes { margin-bottom: 10px }
+  #login { gap: 8px }
+  #accountError, #switchAccountRole { margin-top: 6px }
 }
 @media (max-width: 575px) {
   .tiles { grid-template-columns: repeat(2,minmax(0,1fr)) }
-  .toolbar { grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px }
   #foodSections a { padding-block: 9px }
   .place { padding: 12px; gap: 10px }
   .placeFoot { font-size: 12px }
@@ -276,16 +330,14 @@ details form { margin-top: 12px }
   #operator input:not([type=file]) { font-size: 16px }
 }
 @media (max-width: 511px) {
-  .toolbar, .foodTitle, .tools { gap: 5px }
-  .toolbar .btn:not(.square) { padding-inline: 5px; gap: 4px }
-  #campusAddress { display: none }
-  #campusShort { display: block }
+  .toolbar, .foodTitle { gap: 5px }
+  #changeCampus { gap: 4px }
   #cameraTest span { display: none }
-  #cameraTest { width: 32px }
+  #cameraTest { width: 32px; padding: 0 }
 }
-@media (max-width: 374px) {
-  #staffEntry span:nth-child(2) { display: none }
-  #staffEntry span:last-child { display: inline }
+@media (max-width: 399px) {
+  .toolbar > button:not([hidden]) ~ #campusPicker #campusAddress { display: none }
+  .toolbar > button:not([hidden]) ~ #campusPicker #campusShort { display: block }
 }
 @media (max-width: 359px) {
   .placeFoot { gap: 4px }
@@ -299,3 +351,11 @@ details form { margin-top: 12px }
   #foodSections a { transition: color .16s }
   button, .btn, .foodTile, .track i { transition: background-color .16s, color .16s, border-color .16s, filter .16s, width .22s }
 }
+@media (prefers-reduced-motion: reduce) {
+  .track i, .column i, .os-message, .os-live { transition: none }
+}
+
+.signinOrder { max-width: 360px; margin: clamp(40px, 10vh, 108px) auto; text-align: center }
+.signinOrder p { color: var(--muted); margin: 8px 0 20px; text-wrap: balance }
+.signinOrder .btn { width: 100%; min-height: 40px }
+.signinOrder .link { margin: 8px auto 0; padding: 8px }

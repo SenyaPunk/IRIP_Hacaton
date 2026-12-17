@@ -1,7 +1,7 @@
 """Ассортимент точки питания: администратор кафе добавляет, меняет и снимает позиции меню.
 
 Меню общее для всех кафе точки: позиция, добавленная администратором Юника на этаже 1, сразу появляется и на
-этаже −1. Стоп-лист и квота на день остаются своими у каждой кухни (их ведёт повар, kitchen.update_dish).
+этаже -1. Стоп-лист и квота на день остаются своими у каждой кухни (их ведёт повар, kitchen.update_dish).
 Позиция не удаляется из базы, а снимается с продажи (in_menu = false): по ней остаются прошлые заказы и чеки.
 """
 
@@ -34,7 +34,7 @@ TRANSLIT = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъы�
 
 
 def point_of(db: Session, cafe_id: str) -> dict:
-    """Точка кафе и все её кафе. Кафе без точки — сама себе точка."""
+    """Точка кафе и все её кафе. Кафе без точки - сама себе точка."""
     row = db.execute(
         text("""
             SELECT coalesce(c.point_id, c.id) AS id, coalesce(p.name, c.name) AS name
@@ -156,7 +156,7 @@ def update_dish(db: Session, cafe_id: str, dish_id: str, user_id: int, data: dic
         dish_fields["description"] = (dish_fields["description"] or "").strip() or None
     if dish_fields:
         assignments = ", ".join(f"{k} = :{k}" for k in dish_fields)
-        db.execute(text(f"UPDATE dishes SET {assignments} WHERE id = :dish"),   # noqa: S608 — имена полей из списка
+        db.execute(text(f"UPDATE dishes SET {assignments} WHERE id = :dish"),   # noqa: S608 - имена полей из списка
                    dish_fields | {"dish": dish_id})
     menu_fields = {k: data[k] for k in ("price_rub", "item_kind", "work_min", "lead_min", "ready_hold_min", "in_menu")
                    if k in data}
@@ -194,7 +194,7 @@ def assortment(db: Session, cafe_id: str) -> dict:
 
 
 ITEMS_SQL = text("""
-    SELECT m.dish_id, d.name, d.description, d.category, m.price_rub, m.item_kind, m.work_min, m.lead_min,
+    SELECT m.dish_id, d.name, d.description, d.category, d.photo_url AS stock_photo_url, m.price_rub, m.item_kind, m.work_min, m.lead_min,
            m.ready_hold_min, m.daily_quota, m.allergens, m.in_menu, m.halal_confirmed_at IS NOT NULL AS halal,
            (SELECT extract(epoch FROM p.updated_at)::bigint FROM dish_photos p WHERE p.dish_id = d.id) AS photo_version
       FROM cafe_menu m JOIN dishes d ON d.id = m.dish_id
@@ -207,7 +207,8 @@ def item_view(r) -> dict:
     return {"dish_id": r.dish_id, "name": r.name, "description": r.description, "category": r.category,
             "price_rub": r.price_rub, "item_kind": r.item_kind, "work_min": r.work_min, "lead_min": r.lead_min,
             "ready_hold_min": r.ready_hold_min, "daily_quota": r.daily_quota, "allergens": list(r.allergens),
-            "halal": r.halal, "in_menu": r.in_menu, "photo_url": photo_path(r.dish_id, r.photo_version)}
+            "halal": r.halal, "in_menu": r.in_menu, "photo_url": photo_path(r.dish_id, r.photo_version),
+            "stock_photo_url": r.stock_photo_url}
 
 
 def assortment_item(db: Session, cafe_id: str, dish_id: str) -> dict:

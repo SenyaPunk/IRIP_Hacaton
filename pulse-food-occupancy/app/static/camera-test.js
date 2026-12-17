@@ -1,7 +1,9 @@
-// Локальная проверка не привязана к выбранной столовой.
+// Два режима. Проверка камеры - локально, ничего не записывает. Камера устройства оператора -
+// кадры уходят на сервер, сглаженное число записывается в выбранную точку питания.
 import { createLiveCountFilter, createLiveProfile } from './camera-count.js?v=2';
 
 const LIVE_SAMPLE_INTERVAL_MS = 85;
+const RECORD_SAMPLE_INTERVAL_MS = 200;
 const LIVE_STALE_FADE_MS = 1400;
 const TRACK_HOLD_MS = 380;
 const MAX_FRAME_EDGE = 1280;
@@ -11,7 +13,10 @@ const part = name => dialog.querySelector('#camera' + name);
 const video = part('Video'), still = part('Still'), stage = part('Stage'), boxes = part('Boxes');
 const count = part('Count'), status = part('Status'), file = part('File');
 const flip = part('Flip'), toggle = part('Toggle');
-let session, usingCamera = false;
+const title = part('Title'), target = part('Target'), note = part('Note');
+const upload = file.closest('label');
+const TEST_NOTE = note.textContent;
+let session, usingCamera = false, record = null;
 
 function boxIoU(a, b) {
   const x1 = Math.max(a.x, b.x);
@@ -256,17 +261,32 @@ async function analyze(source, signal, { mirror = false, original } = {}) {
       if (!signal.aborted) stop('Сервер не ответил. Попробуйте ещё раз.');
     }, 15000);
     try {
-      const endpoint = `/api/camera-test/count?mode=${live ? 'live' : 'photo'}${profile.crowded ? '&crowded=1' : ''}`;
+      const crowded = profile.crowded ? '&crowded=1' : '';
+      const endpoint = record
+        ? `/api/canteens/${record.canteenId}/count/frame?target=${record.target}${crowded}`
+        : `/api/camera-test/count?mode=${live ? 'live' : 'photo'}${crowded}`;
+      const headers = record?.token ? { Authorization: 'Bearer ' + record.token } : {};
       const response = await fetch(endpoint, {
-        method: 'POST', body, signal, mode: 'same-origin', redirect: 'error', credentials: 'omit',
+        method: 'POST', body, signal, headers, mode: 'same-origin', redirect: 'error', credentials: 'omit',
       });
-      if (response.status === 404) throw new Error('Проверка камеры отключена.');
-      if (!response.ok) throw new Error('Сервер не смог обработать кадр.');
+      if (!response.ok) {
+        const detail = await response.json().then(r => r.detail).catch(() => null);
+        if (response.status === 401) throw new Error('Сессия завершилась. Войдите снова.');
+        if (response.status === 404 && !record) throw new Error('Проверка камеры отключена.');
+        throw new Error(typeof detail === 'string' ? detail : 'Сервер не смог обработать кадр.');
+      }
       const result = await response.json();
       if (signal.aborted || !dialog.open) return;
 
       const elapsed = performance.now() - capturedAt;
-      if (live) {
+      if (live && record) {
+        count.textContent = String(result.recorded);
+        status.textContent = record.target === 'queue'
+          ? `Записано в точку: в очереди ${result.queue ?? result.recorded}`
+          : `Записано в точку: занято ${result.occupied} из ${result.capacity}`;
+        overlay.updateLive(result.boxes, frameWidth, frameHeight, mirror);
+        profile = nextProfile(result.boxes, elapsed);
+      } else if (live) {
         count.textContent = String(filterCount(result.count, capturedAt));
         status.textContent = 'Камера работает';
         overlay.updateLive(result.boxes, frameWidth, frameHeight, mirror);
@@ -285,7 +305,7 @@ async function analyze(source, signal, { mirror = false, original } = {}) {
       clearTimeout(timeout);
     }
     if (!live) return;
-    const delay = LIVE_SAMPLE_INTERVAL_MS - (performance.now() - capturedAt);
+    const delay = (record ? RECORD_SAMPLE_INTERVAL_MS : LIVE_SAMPLE_INTERVAL_MS) - (performance.now() - capturedAt);
     if (delay > 0) await new Promise(done => setTimeout(done, delay));
   }
 }
@@ -357,12 +377,33 @@ file.onchange = () => {
   if (photo && dialog.open) start({ photo });
 };
 part('Close').onclick = () => dialog.close();
-dialog.addEventListener('close', () => { if (!dialog.open) stop(); });
+dialog.addEventListener('close', () => {
+  if (dialog.open) return;
+  stop();
+  const done = record?.onClose;
+  record = null;
+  done?.();
+});
 document.addEventListener('visibilitychange', () => { if (document.hidden && session) stop(); });
 window.addEventListener('pagehide', () => stop());
 
-export function openCameraTest() {
+/**
+ * Без параметров - локальная проверка камеры. С canteenId - камера устройства оператора:
+ * число людей записывается в точку (target: hall - места в зале, queue - очередь у кассы).
+ */
+export function openCameraTest(options = null) {
   if (dialog.open) return;
+  record = options?.canteenId ? options : null;
+  title.textContent = record ? 'Камера этого устройства' : 'Тест камеры';
+  target.hidden = !record;
+  if (record) {
+    const what = record.target === 'queue' ? 'людей в очереди' : 'занятые места';
+    target.textContent = `Считаем ${what} / ${record.name}`;
+  }
+  note.textContent = record
+    ? 'Кадры не сохраняются: сервер возвращает только число людей и рамки. В прогноз попадает один замер в минуту.'
+    : TEST_NOTE;
+  upload.hidden = Boolean(record);
   dialog.showModal();
   start();
 }

@@ -1,10 +1,11 @@
 // Экран оператора. Права на каждое действие, сроки и переходы проверяет API.
 import { liveStream } from './live.js';
-import { foodText, pickupPlace } from './food-labels.js';
-import { moscowDate, serverClock, time, timestamp } from './moscow-time.js';
 import { cameraAvailable, cameraError, listCameras, scanQr } from './qr-scan.js';
-import { beep, endShift, shiftStarted, startShift } from './staff-shift.js';
-import { allergens as allergenNames, categories as categoryNames, dishPhoto } from './order-cart.js';
+import { beep, shiftStarted, startShift } from './staff-shift.js';
+import { allergens as allergenNames, categories as categoryNames, dishPhoto } from './order-cart.js?v=4';
+import { foodText, pickupPlace } from './food-labels.js';
+import { morph } from './morph.js';
+import { orderSelect } from './order-select.js?v=2';
 
 const sections = {
   kitchen: 'Кухня', pickup: 'Выдача', board: 'Табло', menu: 'Меню',
@@ -24,19 +25,23 @@ const tasks = {
   refund_failed: 'Банк отклонил возврат', extra_payment: 'Повторный платёж', misissued: 'Ошибка выдачи',
 };
 const refunds = { pending: 'в обработке', succeeded: 'проведён', canceled: 'отклонён банком' };
+const timeFormat = new Intl.DateTimeFormat('ru-RU', { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit' });
+const time = iso => timeFormat.format(new Date(iso));
 const interval = o => time(o.pickup_from) + '-' + time(o.pickup_to);
 const rub = n => Number(n).toLocaleString('ru-RU') + ' ₽';
 const enc = encodeURIComponent;
 
-export function renderStaffOrders(root, { api, campus, escapeText, testTools, token }) {
-  const pickupTitle = cafe => pickupPlace(cafe, campus.id).title;
+export function renderStaffOrders(root, { api, campus, escapeText, testTools, token, onReady }) {
   const esc = s => escapeText(s ?? '').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
   const btn = (label, action, value = '', cls = 'btn', disabled = false) =>
     `<button type="button" class="${cls}" data-op="${action}" data-value="${esc(value)}" ${disabled ? 'disabled' : ''}>${esc(label)}</button>`;
   const link = (label, action, value) => btn(label, action, value, 'link');
   const heading = label => `<h2 class="divider">${esc(label)}</h2>`;
+  const pickupTitle = cafe => pickupPlace(cafe, campus.id).title;
   const note = text => `<p class="hint">${esc(foodText(text))}</p>`;
-  const row = (content, actions) => `<div class="os-row"><div>${content}</div><div class="os-actions">${actions}</div></div>`;
+  // data-key: при обновлении строка остаётся тем же элементом, меняется только её содержимое.
+  const row = (content, actions, key) =>
+    `<div class="os-row"${key ? ` data-key="${esc(key)}"` : ''}><div>${content}</div><div class="os-actions">${actions}</div></div>`;
   const numberInput = '<input name="number" inputmode="numeric" pattern="[1-9][0-9]*" maxlength="9" placeholder="№ заказа" aria-label="Номер заказа" required>';
   const person = 'service-admin';
   const apiBase = '/api/preorder/' + enc(campus.id) + '/api/v1';
@@ -44,17 +49,17 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools, to
   page.className = 'os-staff';
   page.innerHTML = `
     <div class="os-controls">
-      <select aria-label="Кафе" data-cafe disabled><option>Загружаем кафе…</option></select>
+      <span class="os-cafe"><select aria-label="Кафе" data-cafe disabled><option>Загружаем кафе…</option></select></span>
       <time class="os-time" aria-label="Время сервиса"></time>
-      <span class="os-live" hidden title="Экран обновляется сразу после каждого изменения">● В эфире</span>
-      ${btn(shiftStarted() ? 'Завершить смену' : 'Начать смену', 'shift')}
+      <span class="os-live" title="Экран обновляется сразу после каждого изменения">● В эфире</span>
+      ${shiftStarted() ? '<span class="os-shift">Смена идёт</span>' : btn('Начать смену', 'shift', '', 'btn')}
       ${btn('Обновить', 'refresh', '', 'link')}
     </div>
     <div class="os-tabs" role="group" aria-label="Рабочее место">
       ${Object.entries(sections).filter(([id]) => id !== 'demo' || testTools).map(([v, title]) => btn(title, 'section', v, 'os-tab')).join('')}
     </div>
-    <p class="os-message" role="status" hidden></p>
     <div class="os-content"></div>
+    <div class="os-toast"><p class="os-message" role="status"></p></div>
     <dialog aria-labelledby="os-title"><form></form></dialog>`;
   root.replaceChildren(page);
   const el = selector => page.querySelector(selector);
@@ -62,32 +67,29 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools, to
   const dialog = el('dialog'), promptForm = el('dialog form');
   const scope = new AbortController();
   const { signal } = scope;
-  const clock = serverClock();
-  let section = 'kitchen', cafe, data, account, ticket, found, cafes = [];
-  let version = 0, loading = false, busy = false, messageTimeout;
+  let section = 'kitchen', cafe, data, account, ticket, found, clockDay, cafes = [];
+  let version = 0, loading = false, busy = false, messageTimeout, liveOff, prefetchTimer, ready = false;
   let pending, stream, live = false, liveTimer, seen = null, scanner = null, preview = null;
+  // Последний вид каждого раздела: при переключении вкладок он появляется сразу, данные подтягиваются следом.
+  const shown = new Map();
+  orderSelect(select);
+  // Сообщение всплывает поверх экрана и не сдвигает его. Повторное нажатие просто продлевает показ.
   function notify(text, error = false) {
     clearTimeout(messageTimeout);
-    message.textContent = text;
-    message.hidden = !text;
-    message.classList.toggle('os-error', error);
-    if (!error) messageTimeout = setTimeout(() => { message.hidden = true; }, 5000);
-  }
-  let temporaryTime = false;
-  function updateClock(res) {
-    if (res) {
-      clock.sync(res);
-      temporaryTime = Boolean(res.temporary_until);
+    if (!text) {
+      message.classList.remove('os-shown');
+      return;
     }
-    const text = time(clock.now()) + (temporaryTime ? ' (тест)' : ' МСК') + (clock.speed > 1 ? ' ×' + clock.speed : '');
-    const label = el('.os-time');
-    if (label.textContent !== text) label.textContent = text;
+    message.textContent = text;
+    message.classList.toggle('os-error', error);
+    message.classList.add('os-shown');
+    if (!error) messageTimeout = setTimeout(() => message.classList.remove('os-shown'), 5000);
   }
-  document.addEventListener('order-clock', ({ detail }) => {
-    if (detail.id !== campus.id) return;
-    updateClock(detail.data);
-    if (!busy) refresh();
-  }, { signal });
+  function updateClock(res) {
+    if (!res.server_now) return;
+    clockDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Moscow' }).format(new Date(res.server_now));
+    el('.os-time').textContent = time(res.server_now) + ' МСК' + (res.clock_speed > 1 ? ' ×' + res.clock_speed : '');
+  }
 
   // Кассир видит только результат последней успешной проверки кода. Поля ввода
   // и найденный заказ не пересоздаются при обновлении очереди.
@@ -123,11 +125,11 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools, to
     </article>`;
   }
   function pickupQueue(queue) {
-    return queue.tasks.map(t => row(esc(foodText(t.text)), btn('Убрал', 'clear', t.shelf_code))).join('') +
+    return queue.tasks.map(t => row(esc(foodText(t.text)), btn('Убрал', 'clear', t.shelf_code), 's' + t.shelf_code)).join('') +
       (queue.orders.map(o => row(
-        `<strong>№ ${o.number}</strong> / ${interval(o)}${note(o.shelf_code ? 'Ячейка ' + o.shelf_code : o.dine === 'dine_in' ? 'В зале' : 'С собой')}
+        `<strong>№ ${o.number}</strong> / ${interval(o)}${note(o.shelf_code ? 'Ячейка ' + o.shelf_code : o.dine === 'dine_in' ? 'В зале' : 'На вынос')}
          ${o.misissued ? '<p class="os-error">Ошибка выдачи</p>' : ''}`,
-        `<span class="${o.status === 'ready' ? 'os-success' : ''}">${states[o.status]}</span>`
+        `<span class="${o.status === 'ready' ? 'os-success' : ''}">${states[o.status]}</span>`, 'o' + o.order_id
       )).join('') || note('Нет заказов на выдачу.'));
   }
 
@@ -147,12 +149,12 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools, to
       actions.push(btn('Готово', 'ready', id, 'btn primary', Boolean(o.question) || (!inHall && !o.shelf_code)));
       actions.push(btn('Опаздываем', 'delay', id));
     }
-    if (o.status === 'ready' && timestamp(now) - timestamp(o.ready_at) < 120000) {
+    if (o.status === 'ready' && Date.parse(now) - Date.parse(o.ready_at) < 120000) {
       actions.push(btn('Отменить «Готово»', 'unready', id));
     }
     if (o.shelf_code) actions.push(link('Сменить ячейку', 'shelf', id));
-    return `<article class="os-card">
-      <header><h3>№ ${o.number}</h3><span>${interval(o)}</span><span class="hint">${inHall ? 'В зале' : 'С собой'}</span></header>
+    return `<article class="os-card" data-key="o${id}">
+      <header><h3>№ ${o.number}</h3><span>${interval(o)}</span><span class="hint">${inHall ? 'В зале' : 'На вынос'}</span></header>
       ${o.misissued ? '<p class="os-error">Повторное приготовление вне очереди</p>' : ''}
       ${o.question ? `<p class="os-error">${esc(o.question)}</p>` : ''}
       ${o.plan_text ? note(o.plan_text) : ''}<div>${items}</div>
@@ -180,13 +182,13 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools, to
   // стоп-лист и квоту своей кухни - повар. У Юника позиции общие для залов на этаже 1 и -1.
   const kindLabel = i => i.item_kind === 'cook' ? `готовят ${i.work_min} мин` : 'с витрины';
   function thumb(i) {
-    return `<span class="os-thumb" aria-hidden="true">${dishPhoto(i.dish_id, i.photo_url, i.category, apiBase)}</span>`;
+    return `<span class="os-thumb" aria-hidden="true">${dishPhoto(i.dish_id, i.photo_url || i.stock_photo_url, i.category, apiBase)}</span>`;
   }
   function menu({ stock, assortment: all }) {
     const today = new Map(stock.items.map(i => [i.dish_id, i]));
     const point = all.point;
     const halls = point.cafes.length > 1
-      ? `Позиции общие для залов ${point.cafes.map(pickupTitle).join(' и ')}.` : '';
+      ? `Позиции общие для залов ${point.cafes.map(c => esc(pickupTitle(c))).join(' и ')}.` : '';
     const groups = Object.entries(all.categories).map(([id, title]) => {
       const items = all.items.filter(i => i.in_menu && i.category === id);
       if (!items.length) return '';
@@ -197,7 +199,7 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools, to
           `<span class="${day.left ? 'os-success' : 'os-error'}">Осталось ${day.left} из ${day.daily_quota}</span>`;
         const details = [kindLabel(i), i.allergens.map(a => allergenNames[a] || a).join(', ').toLowerCase(),
           i.halal && 'халяль'].filter(Boolean).join(' / ');
-        return `<div class="os-row os-dish">${thumb(i)}<div class="os-dish-text">
+        return `<div class="os-row os-dish" data-key="d${esc(i.dish_id)}">${thumb(i)}<div class="os-dish-text">
             <div><strong>${esc(i.name)}</strong> <span class="os-price">/ ${rub(i.price_rub)}</span></div>
             ${i.description ? note(i.description) : ''}${note(details)}${status}</div>
           <div class="os-actions">
@@ -217,7 +219,7 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools, to
       ${groups || note('В меню пока нет позиций. Нажмите «Добавить позицию».')}
       ${removed.length ? heading('Сняты с продажи / ' + removed.length) + removed.map(i => row(
         `${thumb(i)}<div><strong>${esc(i.name)}</strong> / ${rub(i.price_rub)}${note(categoryNames[i.category] || '')}</div>`,
-        btn('Вернуть в меню', 'dish-restore', i.dish_id) + link('Изменить', 'dish-edit', i.dish_id))).join('') : ''}`;
+        btn('Вернуть в меню', 'dish-restore', i.dish_id) + link('Изменить', 'dish-edit', i.dish_id), 'r' + i.dish_id)).join('') : ''}`;
   }
 
   function dishForm(item, meta) {
@@ -261,7 +263,7 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools, to
   const boardUrl = id => `${location.origin}/board/${enc(campus.id)}/${enc(id)}`;
   function board(data) {
     const numbers = orders => orders.map(o =>
-      `<div>${o.number}${o.label ? note(o.label) : ''}</div>`).join('') || note('Нет заказов');
+      `<div data-key="n${o.number}">${o.number}${o.label ? note(o.label) : ''}</div>`).join('') || note('Нет заказов');
     return `<section class="os-board">
        <header><div><h2>${esc(pickupTitle(data))}</h2>
          ${note('Табло открывается в отдельном окне без входа. Перетащите окно на телевизор или второй монитор.')}</div>
@@ -291,7 +293,7 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools, to
     return rows.map(t => row(
       `<strong>${esc(tasks[t.kind] || 'Задача')} № ${t.number}</strong>
        ${t.amount_rub ? rub(t.amount_rub) : ''}${note(t.reason)}`,
-      link('Открыть заказ', 'find', t.number) + btn('Выполнено', 'done', t.id)
+      link('Открыть заказ', 'find', t.number) + btn('Выполнено', 'done', t.id), 't' + t.id
     )).join('') || note('Открытых задач нет.');
   }
   function adminResult(o) {
@@ -314,16 +316,13 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools, to
   }
 
   function load({ cafes, server_now }) {
-    const now = timestamp(server_now);
     return `<div class="os-grid">${cafes.map(c => {
-      const slots = new Map(c.slots.map(s => [timestamp(s.starts_at), s]));
       const shifts = c.windows.map(w => {
-        const start = timestamp(w.starts_at), end = timestamp(w.ends_at);
-        const slot = slots.get(start);
+        const slot = c.slots.find(s => s.starts_at === w.starts_at);
         const orders = new Map((slot?.orders || []).map(o => [o.order_id, o.number]));
-        c.segments.filter(s => timestamp(s.starts_at) < end && timestamp(s.ends_at) > start)
+        c.segments.filter(s => s.starts_at < w.ends_at && s.ends_at > w.starts_at)
           .forEach(s => orders.set(s.order_id, s.number));
-        const active = start <= now && end > now;
+        const active = w.starts_at <= server_now && w.ends_at > server_now;
         return `<tr class="${active ? 'os-now' : ''}">
           <th scope="row">${time(w.starts_at)}</th>
           <td class="${w.closed ? 'os-error' : ''}">${w.lanes.map(l =>
@@ -333,7 +332,7 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools, to
           <td>${[...orders].map(([id, n]) => link(n, 'plan', id)).join(' ') || '-'}</td>
         </tr>`;
       }).join('');
-      return `<section>${heading(pickupTitle(c))}
+      return `<section data-key="c${esc(c.cafe_id)}">${heading(pickupTitle(c))}
         ${row(c.accepting ? 'Принимает заказы' : 'Приём закрыт',
           link('Доля предзаказа ' + Math.round(c.preorder_share * 100) + '%', 'share', c.cafe_id))}
         ${c.windows.flatMap(w => w.over_limit.map(text => `<p class="os-error">${time(w.starts_at)} / ${esc(text)}</p>`)).join('')}
@@ -378,11 +377,10 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools, to
     pickup: { path: '/pickup/queue', view: pickupQueue, form: pickupForm },
     menu: {
       view: menu, every: 15000,
-      load: async () => {
-        const [stock, all] = await Promise.all([api('/kitchen/menu', { account }),
+      load: async as => {
+        const [stock, all] = await Promise.all([api('/kitchen/menu', { account: as }),
           api('/admin/menu', { account: 'admin-' + cafe })]);
-        return { stock, assortment: all, server_now: stock.server_now, clock_speed: stock.clock_speed,
-          temporary_until: stock.temporary_until };
+        return { stock, assortment: all, server_now: stock.server_now, clock_speed: stock.clock_speed };
       },
     },
     board: { view: board },
@@ -407,18 +405,20 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools, to
     const run = ++version;
     const { path, view, load } = views[section];
     try {
-      const res = await (load ? load() : api(path || '/board/' + enc(cafe), { account }));
+      const res = await (load ? load(account) : api(path || '/board/' + enc(cafe), { account }));
       if (run !== version || signal.aborted) return;
       if (res.server_now) updateClock(res);
       signalNew(res);
       data = res;
       const markup = view(res);
+      shown.set(section + ':' + cafe, { markup, data: res });
       if (markup !== lastMarkup) {
         const list = el('[data-list]');
         const focus = list.contains(document.activeElement) ? document.activeElement.dataset : null;
-        list.innerHTML = markup;
+        // Обновляем на месте: фото, фокус и прокрутка остаются, экран не мигает.
+        morph(list, markup);
         if (focus) [...list.querySelectorAll('button')].find(
-          b => b.dataset.op === focus.op && b.dataset.value === focus.value
+          b => b.dataset.op === focus.op && b.dataset.value === focus.value && b !== document.activeElement
         )?.focus({ preventScroll: true });
         lastMarkup = markup;
       }
@@ -427,10 +427,43 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools, to
         if (!lastMarkup) el('[data-list]').textContent = 'Не удалось получить данные.';
         notify(error.message, true);
       }
-    } finally { if (run === version) loading = false; }
+    } finally {
+      if (run === version) {
+        loading = false;
+        content.style.minHeight = '';
+        const list = el('[data-list]');
+        if (list) {
+          list.inert = false;
+          list.removeAttribute('aria-busy');
+        }
+        if (!ready) {
+          ready = true;
+          onReady?.();
+        }
+      }
+    }
+  }
+
+  // Пока сотрудник на одной вкладке, остальные загружаются заранее: переключение без «Загрузка…».
+  async function prefetch() {
+    const forCafe = cafe;
+    for (const next of Object.keys(sections)) {
+      if (signal.aborted || cafe !== forCafe) return;
+      if ((next === 'demo' && !testTools) || shown.has(next + ':' + forCafe)) continue;
+      const who = roles[next] ? roles[next] + '-' + forCafe : person;
+      const { path, view, load } = views[next];
+      try {
+        const res = await (load ? load(who) : api(path || '/board/' + enc(forCafe), { account: who }));
+        if (!signal.aborted && cafe === forCafe && !shown.has(next + ':' + forCafe))
+          shown.set(next + ':' + forCafe, { markup: view(res), data: res });
+      } catch { /* Раздел загрузится, когда его откроют. */ }
+    }
   }
 
   function openSection(next) {
+    const height = content.offsetHeight;
+    // Другое кафе на той же вкладке: прежний список стоит на месте и чуть бледнеет, пока не придёт новый.
+    const previous = next === section ? el('[data-list]')?.innerHTML : '';
     version++;
     section = next;
     loading = false;
@@ -439,22 +472,43 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools, to
     account = roles[next] ? roles[next] + '-' + cafe : person;
     seen = null;
     notify('');
-    select.hidden = next === 'load' || next === 'demo';
+    // Выбор кафе не нужен «Нагрузке» и «Демо», но место за ним остаётся: вкладки и список не сдвигаются.
+    const cafeOff = next === 'load' || next === 'demo';
+    el('.os-cafe').classList.toggle('os-cafe-off', cafeOff);
+    el('.os-cafe').inert = cafeOff;
     for (const b of page.querySelectorAll('.os-tab')) b.setAttribute('aria-pressed', b.dataset.value === next);
     content.innerHTML = views[next].form?.() || '<div data-list></div>';
-    el('[data-list]').textContent = 'Загрузка…';
+    for (const field of content.querySelectorAll('select')) orderSelect(field);
+    // Раздел, который уже открывали или загрузили заранее, виден сразу; свежие данные придут следом.
+    const saved = shown.get(next + ':' + cafe);
+    if (saved) {
+      el('[data-list]').innerHTML = saved.markup;
+      lastMarkup = saved.markup;
+      data = saved.data;
+    } else if (previous) {
+      const list = el('[data-list]');
+      list.innerHTML = previous;
+      list.inert = true;
+      list.setAttribute('aria-busy', 'true');
+    } else {
+      // Пока грузится новый раздел, высота держится: страница не схлопывается и не прыгает.
+      if (height) content.style.minHeight = height + 'px';
+      el('[data-list]').textContent = 'Загрузка…';
+    }
     if (next === 'pickup' && matchMedia('(pointer: fine)').matches) el('[name="code"]').focus({ preventScroll: true });
     connectLive();
     refresh();
+    clearTimeout(prefetchTimer);
+    prefetchTimer = setTimeout(prefetch, 1200);
   }
 
   // Живое обновление: событие кафе - и экран перечитывает данные, не дожидаясь таймера.
   function connectLive() {
     stream?.abort();
     clearTimeout(liveTimer);
-    setLive(false);
     const path = streams[section];
-    if (!path || !cafe || signal.aborted) return;
+    if (!path || !cafe || signal.aborted) return setLive(false, true);
+    setLive(false);
     stream = new AbortController();
     const who = section === 'load' ? person : (section === 'pickup' ? 'cashier-' : 'cook-') + cafe;
     liveStream(apiBase + path, {
@@ -467,9 +521,14 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools, to
       },
     });
   }
-  function setLive(on) {
+  // «В эфире» не мигает: переподключение и смена вкладки до 3 секунд надпись не гасят, место под неё всегда занято.
+  function setLive(on, now = false) {
     live = on;
-    el('.os-live').hidden = !on;
+    clearTimeout(liveOff);
+    const label = el('.os-live');
+    if (on) label.classList.add('on');
+    else if (now) label.classList.remove('on');
+    else liveOff = setTimeout(() => label.classList.remove('on'), 3000);
   }
 
   async function init() {
@@ -491,6 +550,7 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools, to
         ${accept ? `<button type="submit" class="btn ${danger ? 'os-error' : 'primary'}">${esc(accept)}</button>` : ''}
         ${btn(accept ? 'Отмена' : 'Закрыть', 'dismiss')}
       </div>`;
+    for (const field of promptForm.querySelectorAll('select')) orderSelect(field);
     dialog.returnValue = '';
     dialog.showModal();
     return new Promise(resolve => {
@@ -512,24 +572,43 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools, to
         throw error;
       });
   }
+  // Прежняя карточка остаётся до ответа и сменяется новой на месте; при ошибке убираем её.
   async function find(number) {
     const result = el('[data-result]');
-    result.replaceChildren();
     found = null;
-    const order = await api('/admin/orders?number=' + enc(number), { account });
-    if (signal.aborted) return;
-    found = order;
-    result.innerHTML = adminResult(order);
+    result.inert = true;
+    result.setAttribute('aria-busy', 'true');
+    try {
+      const order = await api('/admin/orders?number=' + enc(number), { account });
+      if (signal.aborted) return;
+      found = order;
+      morph(result, adminResult(order));
+    } catch (error) {
+      result.replaceChildren();
+      throw error;
+    } finally {
+      result.inert = false;
+      result.removeAttribute('aria-busy');
+    }
   }
   async function scan(body) {
     ticket = null;
     const result = el('[data-result]');
-    result.replaceChildren();
-    const card = await api('/pickup/scan', { account, method: 'POST', body });
-    if (signal.aborted) return;
-    ticket = { card, body };
-    result.innerHTML = scanResult(card);
-    page.querySelectorAll('form[data-form]').forEach(f => f.reset());
+    result.inert = true;
+    result.setAttribute('aria-busy', 'true');
+    try {
+      const card = await api('/pickup/scan', { account, method: 'POST', body });
+      if (signal.aborted) return;
+      ticket = { card, body };
+      morph(result, scanResult(card));
+      page.querySelectorAll('form[data-form]').forEach(f => f.reset());
+    } catch (error) {
+      result.replaceChildren();
+      throw error;
+    } finally {
+      result.inert = false;
+      result.removeAttribute('aria-busy');
+    }
   }
 
   // Камера работает только пока открыт диалог кассира. В API уходит только текст QR.
@@ -644,8 +723,8 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools, to
   }
 
   function shiftTime(value, speed) {
-    if (!clock.synced) throw new Error('Подождите, пока загрузятся часы сервиса.');
-    const body = value === 'normal' ? { normal: true } : { set: moscowDate(clock.now()) + 'T' + value + ':00+03:00', speed };
+    if (!clockDay) throw new Error('Подождите, пока загрузятся часы сервиса.');
+    const body = value === 'normal' ? { normal: true } : { set: clockDay + 'T' + value + ':00+03:00', speed };
     return post('/demo/clock', body);
   }
 
@@ -685,18 +764,11 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools, to
         return 'Ячейка изменена';
       }
       case 'shift': {
-        const button = el('[data-op="shift"]');
-        if (shiftStarted()) {
-          endShift();
-          button.textContent = 'Начать смену';
-          return 'Смена завершена.';
-        }
         const result = await startShift();
-        if (signal.aborted) return;
-        button.textContent = 'Завершить смену';
-        const sound = result.sound ? 'Звук включён.' : 'Звук недоступен.';
-        const screen = result.awake ? 'Экран останется включённым.' : 'Экран может погаснуть.';
-        return 'Смена начата. ' + sound + ' ' + screen;
+        const button = page.querySelector('[data-op="shift"]');
+        button?.replaceWith(Object.assign(document.createElement('span'), { className: 'os-shift',
+          textContent: 'Смена идёт' + (result.sound ? '' : ' / без звука') + (result.awake ? '' : ' / экран может погаснуть') }));
+        return 'Смена начата: новые заказы со звуком, экран не гаснет';
       }
       case 'board-window': {
         const opened = window.open(boardUrl(value), 'pulse-board-' + value, 'popup=yes,width=1280,height=800');
@@ -823,7 +895,7 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools, to
     busy = true;
     version++;
     loading = false;
-    notify('');
+    if (message.classList.contains('os-error')) notify('');
     page.setAttribute('aria-busy', 'true');
     try {
       const result = await act(op, value, fields);
@@ -884,17 +956,17 @@ export function renderStaffOrders(root, { api, campus, escapeText, testTools, to
   run('refresh');
   // Без потока событий экран обновляется каждые 4 секунды, с потоком - раз в 20 секунд для сверки.
   const timer = setInterval(() => {
-    if (!document.hidden) updateClock();
     const every = views[section]?.every || (live ? 20000 : 4000);
     if (busy || document.hidden || root.closest('[inert]') || Date.now() - lastRefresh < every - 500) return;
     refresh();
   }, 1000);
   return () => {
     scope.abort();
-    endShift();
     stream?.abort();
     scanner?.();
     clearTimeout(liveTimer);
+    clearTimeout(liveOff);
+    clearTimeout(prefetchTimer);
     clearInterval(timer);
     clearTimeout(messageTimeout);
     if (dialog.open) dialog.close();

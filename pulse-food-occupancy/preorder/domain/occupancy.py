@@ -104,13 +104,28 @@ def save_reading(db: Session, reading: Reading, settings: Settings, now_real: da
          "capacity": reading.capacity, "occupied": reading.occupied, "queue": reading.queue_len},
     )
     if reading.queue_len is not None:
-        lock_cafe(db, cafe_id)                        # лимит окон меняется строго по очереди с заказами
-        cafe = db.execute(text("SELECT queue_busy FROM cafes WHERE id = :id"), {"id": cafe_id}).one()
-        busy = next_queue_busy(cafe.queue_busy, reading.queue_len, True, settings)
-        db.execute(text("UPDATE cafes SET queue_seen_at = :seen WHERE id = :id"), {"seen": now_real, "id": cafe_id})
-        if busy != cafe.queue_busy:
-            set_queue_busy(db, cafe_id, busy, now)
+        apply_queue(db, cafe_id, reading.queue_len, settings, now_real, now)
     return {"hall_code": reading.hall_code, "cafe_id": cafe_id, "received_at": now_real.isoformat()}
+
+
+def apply_queue(db: Session, cafe_id: str, queue_len: int, settings: Settings, now_real: datetime,
+                now: datetime) -> None:
+    """Люди в очереди у обычной кассы: когда очередь видели и отметка длинной очереди с гистерезисом."""
+    lock_cafe(db, cafe_id)                            # лимит окон меняется строго по очереди с заказами
+    cafe = db.execute(text("SELECT queue_busy FROM cafes WHERE id = :id"), {"id": cafe_id}).one()
+    busy = next_queue_busy(cafe.queue_busy, queue_len, True, settings)
+    db.execute(text("UPDATE cafes SET queue_seen_at = :seen WHERE id = :id"), {"seen": now_real, "id": cafe_id})
+    if busy != cafe.queue_busy:
+        set_queue_busy(db, cafe_id, busy, now)
+
+
+def save_queue(db: Session, hall_code: str, queue_len: int, settings: Settings, now_real: datetime,
+               now: datetime) -> None:
+    """Очередь со своей камеры у кассы, без нового замера мест: та же отметка, что и в замере зала."""
+    cafe_id = db.execute(text("SELECT id FROM cafes WHERE hall_code = :hall"), {"hall": hall_code}).scalar()
+    if cafe_id is None:
+        raise AppError("validation_error", "Такого зала нет")
+    apply_queue(db, cafe_id, queue_len, settings, now_real, now)
 
 
 def expire_stale_queues(db: Session, now_real: datetime, now: datetime) -> list[str]:

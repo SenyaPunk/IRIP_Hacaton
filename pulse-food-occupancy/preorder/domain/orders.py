@@ -27,7 +27,6 @@ from preorder.domain.routing import (
     load_offers,
     option_view,
     reason_text,
-    size_error,
     total_rub,
 )
 from preorder.domain.slots import (
@@ -120,9 +119,6 @@ def check_cafe(db: Session, req: OrderRequest, student: Student, now: datetime):
                        for _, problem in problems if problem is not None)
         raise AppError("quota_exhausted" if sold_out else "validation_error", blocking[0]["reason"],
                        extra={"blocking_items": blocking})
-    error = size_error(cafe, req.items, offers)
-    if error is not None:
-        raise error
     return cafe, offers
 
 
@@ -251,14 +247,16 @@ def insert_segments(db: Session, order_id: int, cafe_id: str, item_ids: list[int
 def reserve(db: Session, req: OrderRequest, slot_cafe, T: datetime, now: datetime):
     """Минуты повара, место у стойки, ячейка и порции. Taken — если что-то уже заняли."""
     lines = cart_lines(db, slot_cafe.id, [(item.dish_id, item.qty) for item in req.items])
+    # Сначала проверяем фактическую вместимость выдачи. Если план не сложится,
+    # транзакция резерва вернёт занятые места.
+    bags = bags_for(lines, slot_cafe.items_per_bag)
+    slot_id = take_counter_place(db, slot_cafe.id, T, bags)
     start = ceil_minute(now)                               # планировщик считает целыми минутами
     kitchen = load_kitchen(db, slot_cafe.id, window_start(start), T)   # занятые минуты с начала текущего окна
     plan = plan_order(expand(lines), to_min(T), to_min(start), kitchen,
                       assembly_by_cook=slot_cafe.assembly_by_cook, pay_min=PAY_MIN)
     if plan is None:
         raise Taken("slot_full", "Это время уже заняли")
-    bags = bags_for(lines, slot_cafe.items_per_bag)
-    slot_id = take_counter_place(db, slot_cafe.id, T, bags)
     if not req.dine_in:                                    # «В зале» ячейку не занимает
         assembly = next(seg.start for seg in plan if seg.kind == "assembly")
         take_shelf_cell(db, slot_cafe, to_dt(T.date(), assembly), T)

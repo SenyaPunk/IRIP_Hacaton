@@ -1,26 +1,42 @@
+from datetime import datetime
+from functools import lru_cache
 from typing import Literal, Optional
-from pydantic import BaseModel, Field, field_validator
-from app.config import MIN_CAPACITY, MAX_CAPACITY
+from zoneinfo import ZoneInfo
+
+from pydantic import BaseModel, Field, SecretStr, field_validator
+
+from app import config
+from app.config import MAX_CAPACITY, MIN_CAPACITY
 
 LoadStatus = Literal["free", "moderate", "busy"]
 UserRole = Literal["student", "staff"]
+Target = Literal["hall", "queue"]
+StreamState = Literal["connecting", "ok", "no_signal"]
 
 
 class OperatorClockRequest(BaseModel):
-    # Обязательное поле. Только явный null возвращает текущее время.
+    # Поле обязательно: «ЧЧ:ММ» ставит время заказов корпуса, явный null возвращает московское.
     time: str | None = Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+    speed: Literal[1, 2, 5, 10] = 1
 
 
-class LoginRequest(BaseModel):
-    username: str = Field(..., min_length=2, max_length=64)
-    password: str = Field(..., min_length=2, max_length=64)
+class LoginRequest(BaseModel, extra="forbid"):
+    username: str = Field(min_length=2, max_length=254)
+    password: SecretStr = Field(min_length=2, max_length=128)
 
-    @field_validator("username", "password")
+    @field_validator("username")
     @classmethod
-    def strip_non_empty(cls, v: str) -> str:
-        v = v.strip()
+    def normalize_username(cls, v: str) -> str:
+        v = v.strip().lower()
         if not v:
-            raise ValueError("Поле не может быть пустым")
+            raise ValueError("Введите логин.")
+        return v
+
+    @field_validator("password")
+    @classmethod
+    def check_password(cls, v: SecretStr) -> SecretStr:
+        if not v.get_secret_value().strip():
+            raise ValueError("Введите пароль.")
         return v
 
 
@@ -31,7 +47,7 @@ class UserInfo(BaseModel):
 
 
 class LoginResponse(BaseModel):
-    token: str
+    token: str | None = None
     user: UserInfo
 
 
@@ -58,6 +74,17 @@ class CanteenOut(BaseModel):
     source: str
     stream_active: bool
     updated_at: str
+    # Сколько секунд назад был замер. stale — данных давно не было, карточка не должна обещать места.
+    age_sec: int = 0
+    stale: bool = False
+    # Очередь у кассы: None — её никто не считал или замер устарел.
+    queue: Optional[int] = None
+    queue_age_sec: Optional[int] = None
+    queue_updated_at: Optional[str] = None
+    # Камера: что сейчас происходит с потоком (подключается, работает, нет сигнала) и что считает.
+    stream_state: Optional[StreamState] = None
+    stream_message: Optional[str] = None
+    streams: list[str] = Field(default_factory=list)
 
 
 class CapacityUpdateRequest(BaseModel):
@@ -66,16 +93,18 @@ class CapacityUpdateRequest(BaseModel):
 
 class ManualCountRequest(BaseModel):
     detected_people: int = Field(..., ge=0, le=5000, description="Число обнаруженных людей (>= 0)")
-    source: str = Field(default="manual_test", max_length=64)
+    source: str = Field(default="manual_test", max_length=64, pattern=r"^[a-z0-9_:.\-]+$")
+    target: Target = Field(default="hall", description="hall — занятые места, queue — люди в очереди у кассы")
 
 
 class StreamStartRequest(BaseModel):
     mode: Literal["simulator", "camera"] = "simulator"
     camera_source: Optional[str] = Field(
         default=None,
-        max_length=256,
-        description="Индекс веб-камеры (например, '0') или URL тестового потока",
+        max_length=1024,
+        description="Индекс веб-камеры ('0') или адрес потока rtsp://…",
     )
+    target: Target = "hall"
 
 
 class CanteenCreateRequest(BaseModel):
@@ -95,6 +124,8 @@ class CanteenCreateRequest(BaseModel):
 
 class DetectionResultOut(BaseModel):
     canteen_id: int
+    target: Target = "hall"
+    queue: Optional[int] = None
     detector_used: str
     frames_processed: int
     raw_detected_people: int
@@ -123,8 +154,22 @@ class CameraTestOut(BaseModel):
     boxes: list[PersonBox]
 
 
+class LiveFrameOut(CameraTestOut):
+    """Кадр с камеры устройства оператора: рамки кадра и сглаженное число, записанное в точку."""
+
+    canteen_id: int
+    target: Target
+    recorded: int = Field(ge=0)
+    capacity: int
+    occupied: int
+    queue: Optional[int] = None
+
+
 class ForecastHourPoint(BaseModel):
+    """Отрезок прогноза: начало (час и минута) и средняя загрузка за этот отрезок."""
+
     hour: int
+    minute: int = 0
     label: str
     avg_occupied: float
     avg_pct: float
@@ -149,7 +194,19 @@ class ForecastOut(BaseModel):
     quiet_hour: Optional[int] = None
     quiet_label: Optional[str] = None
     quiet_pct: Optional[float] = None
+    slot_minutes: int = 60
+    days_observed: int = 0
+    # Прогноз построен на придуманной истории для демонстрации, а не на замерах камер.
+    demo_data: bool = False
     hours: list[ForecastHourPoint] = Field(default_factory=list)
+
+
+def status_for_pct(pct: float) -> tuple[LoadStatus, str]:
+    if pct >= config.BUSY_THRESHOLD_PCT:
+        return "busy", "Людно"
+    if pct >= config.MODERATE_THRESHOLD_PCT:
+        return "moderate", "Умеренно"
+    return "free", "Свободно"
 
 
 def compute_status(occupied: int, capacity: int) -> tuple[LoadStatus, str, float]:
@@ -157,8 +214,29 @@ def compute_status(occupied: int, capacity: int) -> tuple[LoadStatus, str, float
     safe_cap = max(1, capacity)
     safe_occ = max(0, min(occupied, safe_cap))
     pct = round((safe_occ / safe_cap) * 100.0, 1)
-    if pct >= 80.0:
-        return "busy", "Людно", pct
-    if pct >= 50.0:
-        return "moderate", "Умеренно", pct
-    return "free", "Свободно", pct
+    status, label = status_for_pct(pct)
+    return status, label, pct
+
+
+@lru_cache(maxsize=4)
+def _zone(name: str) -> ZoneInfo:
+    return ZoneInfo(name)
+
+
+def local_zone() -> ZoneInfo:
+    return _zone(config.TIMEZONE)
+
+
+def now_local() -> datetime:
+    """Московское время с поясом: прогноз и «обновлено N минут назад» не зависят от часов сервера."""
+    return datetime.now(local_zone())
+
+
+def now_iso() -> str:
+    return now_local().isoformat(timespec="seconds")
+
+
+def parse_time(value: str) -> datetime:
+    """Старые базы хранили время без пояса: считаем его московским."""
+    moment = datetime.fromisoformat(value)
+    return moment if moment.tzinfo else moment.replace(tzinfo=local_zone())

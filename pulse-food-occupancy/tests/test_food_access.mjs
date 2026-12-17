@@ -27,21 +27,39 @@ test('Билет и QR доступны только в том же корпус
   assert.throws(() => ticketStore(campus), /профиль/);
 });
 
-test('Для выдачи сохраняется только исходный код нужного заказа и версии', () => {
-  const store = ticketStore({ id: 'v78' }, 'test-student');
-  const order = { order_id: 23, number: 7, ticket_version: 1, order_date: '2026-12-15',
+test('Без оплаты код хранится скрытым, после оплаты QR открывается и без сети', t => {
+  const rows = new Map();
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: key => rows.get(key) ?? null,
+    setItem: (key, value) => rows.set(key, value),
+    removeItem: key => rows.delete(key),
+    get length() { return rows.size; },
+    key: i => [...rows.keys()][i],
+  } });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original);
+    else delete globalThis.localStorage;
+  });
+  const campus = { id: 'v78' };
+  const order = { order_id: 7, number: 207, ticket_version: 1, short_code: '262626', status: 'awaiting_payment',
+    pickup_token: 'PF1' + 'B'.repeat(26), order_date: '2026-12-15',
     pickup_from: '2026-12-15T12:05:00+03:00', pickup_to: '2026-12-15T12:10:00+03:00' };
-  const code = { order_id: 23, number: 7, ticket_version: 1, short_code: '010203', pickup_token: 'PF1' + 'B'.repeat(26) };
-  for (const invalid of [{ order_id: 12 }, { number: 9 }, { ticket_version: 2 }, { short_code: '123' }, { pickup_token: '' }]) {
-    assert.equal(store.save(order, { ...code, ...invalid }), false);
-    assert.equal(store.get(order.order_id), undefined);
-  }
-  store.save(order, code);
-  store.save({ ...order, status: 'ready' }, store.get(order.order_id));
-  assert.equal(store.get(order.order_id).short_code, code.short_code);
-  assert.equal(store.get(order.order_id).pickup_token, code.pickup_token);
-  store.remove(order.order_id);
-  assert.equal(store.get(order.order_id), undefined);
+  assert.equal(saveTicket(campus, order, 'guest-a'), true);
+  const store = ticketStore(campus, 'guest-a');
+  assert.equal(store.get(7).paid, false);
+  // Список без сети приходит без статуса: прежнее «не оплачен» сохраняется.
+  assert.equal(store.save({ ...order, status: undefined }, store.get(7)), true);
+  assert.equal(ticketStore(campus, 'guest-a').get(7).paid, false);
+  assert.equal(store.save({ ...order, status: 'paid' }, store.get(7)), true);
+  assert.equal(ticketStore(campus, 'guest-a').get(7).paid, true);
+  // Билеты прошлых версий без отметки об оплате читаются как раньше.
+  const key = 'pulse_pickup:v78:guest-a:7';
+  const { paid, ...old } = JSON.parse(rows.get(key));
+  rows.set(key, JSON.stringify(old));
+  assert.equal(ticketStore(campus, 'guest-a').get(7).paid, undefined);
+  rows.set(key, JSON.stringify({ ...old, paid: 'yes' }));
+  assert.equal(ticketStore(campus, 'guest-a').get(7), undefined);
 });
 
 test('Прямая ссылка и переход с В-78 в другой корпус возвращают к загрузке', () => {

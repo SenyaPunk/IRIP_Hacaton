@@ -1,22 +1,28 @@
 import re
 from contextlib import asynccontextmanager
-from datetime import time
+from datetime import datetime, time as wall_time
 from pathlib import Path
 from typing import Literal, Optional
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import UploadFile as FormFile
 
-from app import config
-from app.auth import _extract_token, is_local_request, order_guest, require_staff, require_user, test_tools_allowed
-from app.cv_counter import PRIVACY_NOTE, detector, stream_manager
+from app import accounts, config, preferences
+from app.auth import (
+    is_local_request,
+    account_id,
+    clear_session_cookie,
+    order_guest,
+    resolve_user,
+    require_staff,
+    test_tools_allowed,
+)
+from app.cv_counter import PRIVACY_NOTE, StreamConflict, cv2, detector, stream_manager
 from app.database import (
-    authenticate_user,
     create_canteen,
-    delete_session,
     get_canteen,
     init_db,
     list_campuses,
@@ -26,7 +32,6 @@ from app.database import (
 )
 from app.forecast import build_forecast
 from app.order_service import Orders, order_enabled
-from app.time_utils import moscow_now
 from app.models import (
     CameraTestOut,
     CampusOut,
@@ -35,12 +40,12 @@ from app.models import (
     CapacityUpdateRequest,
     DetectionResultOut,
     ForecastOut,
-    LoginRequest,
-    LoginResponse,
+    LiveFrameOut,
     ManualCountRequest,
     OperatorClockRequest,
     StreamStartRequest,
-    UserInfo,
+    Target,
+    now_local,
 )
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -55,6 +60,7 @@ orders = Orders()
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
+    preferences.init_preferences()
     try:
         yield
     finally:
@@ -63,14 +69,36 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(
-    title="Пульс / Питание - Мониторинг загруженности столовых",
+    title="Пульс · Питание — Мониторинг загруженности столовых",
     description=(
         "Сервис учёта занятых и свободных мест по камерам/тестовому видео и прогноза «Когда людно». "
         "Команда «Династия», Кубок ИРИП (РТУ МИРЭА)."
     ),
     version="1.0.0",
     lifespan=lifespan,
+    openapi_url=None if config.PUBLIC_MODE else "/openapi.json",
 )
+
+class SameOriginWrites:
+    """Защита сессий браузера без буферизации камер и потоков событий."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["method"] not in ("GET", "HEAD", "OPTIONS"):
+            request = Request(scope)
+            origin = request.headers.get("origin")
+            if (origin and origin != f"{request.url.scheme}://{request.url.netloc}") or (
+                request.headers.get("sec-fetch-site") == "cross-site"
+            ):
+                from starlette.responses import JSONResponse
+                return await JSONResponse({"detail": "Недопустимый источник запроса."}, 403)(scope, receive, send)
+        return await self.app(scope, receive, send)
+
+
+app.add_middleware(SameOriginWrites)
+app.include_router(accounts.router)
+app.include_router(preferences.router)
 
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -86,7 +114,9 @@ def serve_index(request: Request):
     if not index_file.exists():
         raise HTTPException(status_code=404, detail="UI не найден")
     response = FileResponse(str(index_file))
-    order_guest(request, response)
+    response.headers["Cache-Control"] = "private, no-store"
+    if not config.PUBLIC_MODE:
+        order_guest(request, response)
     return response
 
 
@@ -120,36 +150,16 @@ def _camera_test_allowed(request: Request) -> bool:
     return config.CAMERA_TEST_ENABLED and is_local_request(request)
 
 
-def _operator_clock_allowed(request: Request) -> bool:
-    return config.FOOD_OPERATOR_CLOCK and is_local_request(request)
+def _operator_clock_allowed(request: Request, user: dict | None) -> bool:
+    if not config.FOOD_OPERATOR_CLOCK:
+        return False
+    if config.PUBLIC_MODE:
+        return user is not None and user["role"] == "staff"
+    return is_local_request(request)
 
 
-@app.get("/api/health")
-def health(request: Request, response: Response):
-    return {
-        "status": "ok",
-        "server_now": moscow_now().isoformat(),
-        "detector": detector.backend_name,
-        "active_streams": sorted(stream_manager.active_ids()),
-        "privacy": PRIVACY_NOTE,
-        "camera_test_enabled": _camera_test_allowed(request),
-        "operator_clock_enabled": _operator_clock_allowed(request),
-        "test_tools_enabled": test_tools_allowed(request),
-        "order_guest": order_guest(request, response),
-    }
-
-
-@app.post("/api/camera-test/count", response_model=CameraTestOut, include_in_schema=False)
-async def camera_test_count(
-    request: Request,
-    mode: Literal["photo", "live"] = Query(default="photo"),
-    crowded: bool = Query(default=False),
-):
-    """Локальный тест без записи в БД. Ожидается один JPEG в multipart-поле file."""
-    if not _camera_test_allowed(request):
-        raise HTTPException(status_code=404, detail="Проверка камеры недоступна.")
-
-    # Ограничиваем весь запрос до разбора формы, чтобы Starlette не переносил кадр на диск.
+async def _read_frame(request: Request) -> bytes:
+    """Один JPEG до 1 МБ из multipart-поля file. Размер проверяем до разбора формы, чтобы кадр не ушёл на диск."""
     try:
         length = int(request.headers.get("content-length", ""))
     except ValueError:
@@ -160,88 +170,54 @@ async def camera_test_count(
         frame = form.get("file")
         if not isinstance(frame, FormFile) or frame.content_type != "image/jpeg":
             raise HTTPException(status_code=415, detail="Передайте один кадр JPEG в поле file.")
-        data = await frame.read()
+        return await frame.read()
 
+
+@app.get("/api/health")
+def health(request: Request, response: Response):
+    response.headers["Cache-Control"] = "private, no-store"
     try:
-        return await run_in_threadpool(
-            detector.preview_camera_frame, data, live=(mode == "live"), crowded=crowded and mode == "live",
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        user = resolve_user(request)
+    except HTTPException as error:
+        if error.status_code != 401 or "authorization" in request.headers:
+            raise
+        clear_session_cookie(request, response)
+        user = None
+    guest = None if config.PUBLIC_MODE or user else order_guest(request, response)
+    return {
+        "status": "ok",
+        "detector": detector.backend_name,
+        "active_streams": sorted(stream_manager.active_ids()),
+        "privacy": PRIVACY_NOTE,
+        "camera_test_enabled": _camera_test_allowed(request),
+        # Без OpenCV не работают видео и камера на сервере: панель оператора их не предлагает.
+        "video_enabled": cv2 is not None,
+        "test_tools_enabled": test_tools_allowed(request),
+        "operator_clock_enabled": _operator_clock_allowed(request, user),
+        "order_guest": guest,
+        "account": account_id(user) if user else guest,
+        "user": user,
+        "login_required": config.PUBLIC_MODE,
+    }
 
 
-# ============================ АВТОРИЗАЦИЯ ============================
-
-@app.post("/api/auth/login", response_model=LoginResponse)
-def login(payload: LoginRequest):
-    result = authenticate_user(payload.username, payload.password)
-    if not result:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Неверный логин или пароль.",
-        )
-    return result
-
-
-@app.get("/api/auth/me", response_model=UserInfo)
-def me(user: dict = Depends(require_user)):
-    return user
-
-
-@app.post("/api/auth/logout")
-def logout(user: dict = Depends(require_user), authorization: str | None = Header(default=None)):
-    if authorization:
-        delete_session(_extract_token(authorization))
-    return {"ok": True, "username": user["username"]}
-
-
-# ============================ ИСТОРИЯ 1: ЗАГРУЖЕННОСТЬ ============================
-
-@app.get("/api/campuses", response_model=list[CampusOut])
-def api_campuses():
-    return [{**campus, "order_enabled": order_enabled(campus["id"])} for campus in list_campuses()]
-
-
-@app.get("/api/canteens", response_model=list[CanteenOut])
-def api_canteens(campus_id: Optional[str] = Query(default=None)):
-    return list_canteens(campus_id=campus_id, active_stream_ids=stream_manager.active_ids())
-
-
-@app.get("/api/canteens/{canteen_id}", response_model=CanteenOut)
-def api_canteen_detail(canteen_id: int):
-    item = get_canteen(canteen_id, active_stream_ids=stream_manager.active_ids())
-    if not item:
-        raise HTTPException(status_code=404, detail="Точка питания не найдена")
-    return item
-
-
-# ============================ ИСТОРИЯ 4: ПРОГНОЗ «КОГДА ЛЮДНО» ============================
-
-@app.get("/api/canteens/{canteen_id}/forecast", response_model=ForecastOut)
-def api_forecast(
-    canteen_id: int,
-    day_of_week: Optional[int] = Query(default=None, ge=0, le=6, description="0=Пн .. 6=Вс"),
-):
-    result = build_forecast(canteen_id, day_of_week)
-    if result is None:
-        raise HTTPException(status_code=404, detail="Точка питания не найдена")
-    return result
-
-
-# ============================ ВТОРАЯ РОЛЬ: ОПЕРАТОР (STAFF) ============================
-
-async def _clock_service(campus_id: str, request: Request, response: Response, _: dict = Depends(require_staff)):
-    if not _operator_clock_allowed(request) or not order_enabled(campus_id):
+# Время заказов корпуса в окне оператора: те же часы демо, что во вкладке «Демо» у сотрудников.
+# Замеры камер и вход по токенам живут по настоящим часам.
+async def _clock_service(campus_id: str, request: Request, response: Response, user: dict = Depends(require_staff)):
+    if not _operator_clock_allowed(request, user) or not order_enabled(campus_id):
         raise HTTPException(status_code=404, detail="Настройка времени недоступна")
     response.headers["Cache-Control"] = "private, no-store"
     return (await orders.get(campus_id)).state
 
 
-def _clock_info(service):
+def _clock_info(service) -> dict:
+    from preorder.clock import MSK, real_now
+
     return {
-        "real_now": moscow_now(),
+        "real_now": real_now().astimezone(MSK),
         "server_now": service.clock.now(),
         "clock_speed": service.clock.speed(),
+        "test_time": service.clock.temporary_until() is not None,
         "temporary_until": service.clock.temporary_until(),
     }
 
@@ -264,11 +240,67 @@ async def change_operator_clock(payload: OperatorClockRequest, service=Depends(_
                 reset_demo_clock(db)
 
         await run_in_threadpool(clear_demo)
-    service.clock.set_temporary(time.fromisoformat(payload.time) if payload.time else None)
+    service.clock.set_temporary(wall_time.fromisoformat(payload.time) if payload.time else None, payload.speed)
     with clock.use(service.clock):
         await service.hub.publish_clock()
     return await run_in_threadpool(_clock_info, service)
 
+
+@app.post("/api/camera-test/count", response_model=CameraTestOut, include_in_schema=False)
+async def camera_test_count(
+    request: Request,
+    mode: Literal["photo", "live"] = Query(default="photo"),
+    crowded: bool = Query(default=False),
+):
+    """Локальный тест без записи в БД. Ожидается один JPEG в multipart-поле file."""
+    if not _camera_test_allowed(request):
+        raise HTTPException(status_code=404, detail="Проверка камеры недоступна.")
+    data = await _read_frame(request)
+    try:
+        return await run_in_threadpool(
+            detector.preview_camera_frame, data, live=(mode == "live"), crowded=crowded and mode == "live",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ============================ АВТОРИЗАЦИЯ ============================
+
+# ============================ ИСТОРИЯ 1: ЗАГРУЖЕННОСТЬ ============================
+
+@app.get("/api/campuses", response_model=list[CampusOut])
+def api_campuses():
+    return [{**campus, "order_enabled": order_enabled(campus["id"])} for campus in list_campuses()]
+
+
+@app.get("/api/canteens", response_model=list[CanteenOut])
+def api_canteens(campus_id: Optional[str] = Query(default=None)):
+    return list_canteens(campus_id=campus_id, active_stream_ids=stream_manager.snapshot())
+
+
+@app.get("/api/canteens/{canteen_id}", response_model=CanteenOut)
+def api_canteen_detail(canteen_id: int):
+    item = get_canteen(canteen_id, active_stream_ids=stream_manager.snapshot())
+    if not item:
+        raise HTTPException(status_code=404, detail="Точка питания не найдена")
+    return item
+
+
+# ============================ ИСТОРИЯ 4: ПРОГНОЗ «КОГДА ЛЮДНО» ============================
+
+@app.get("/api/canteens/{canteen_id}/forecast", response_model=ForecastOut)
+def api_forecast(
+    canteen_id: int,
+    day_of_week: Optional[int] = Query(default=None, ge=0, le=6, description="0=Пн .. 6=Вс"),
+):
+    dow = now_local().weekday() if day_of_week is None else day_of_week
+    result = build_forecast(canteen_id, dow)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Точка питания не найдена")
+    return result
+
+
+# ============================ ВТОРАЯ РОЛЬ: ОПЕРАТОР (STAFF) ============================
 
 @app.post("/api/canteens", response_model=CanteenOut, status_code=status.HTTP_201_CREATED)
 def api_create_canteen(payload: CanteenCreateRequest, _: dict = Depends(require_staff)):
@@ -289,11 +321,9 @@ def api_update_capacity(
     payload: CapacityUpdateRequest,
     _: dict = Depends(require_staff),
 ):
-    updated = update_canteen_capacity(canteen_id, payload.capacity)
-    if not updated:
+    if not update_canteen_capacity(canteen_id, payload.capacity):
         raise HTTPException(status_code=404, detail="Точка питания не найдена")
-    updated["stream_active"] = canteen_id in stream_manager.active_ids()
-    return updated
+    return get_canteen(canteen_id, active_stream_ids=stream_manager.snapshot())
 
 
 @app.post("/api/canteens/{canteen_id}/count/manual", response_model=DetectionResultOut)
@@ -302,19 +332,28 @@ def api_manual_count(
     payload: ManualCountRequest,
     _: dict = Depends(require_staff),
 ):
+    if payload.target in stream_manager.snapshot().get(canteen_id, {}).get("targets", []):
+        raise HTTPException(status_code=409, detail="Эту точку сейчас считает камера. Остановите её, чтобы ввести число вручную.")
     updated = update_canteen_occupancy(
         canteen_id,
         raw_detected_people=payload.detected_people,
         source=payload.source,
         record_log=True,
+        target=payload.target,
     )
     if not updated:
         raise HTTPException(status_code=404, detail="Точка питания не найдена")
+    return _detection(updated, payload.target, payload.source, 1, payload.detected_people)
+
+
+def _detection(updated: dict, target: str, backend: str, frames: int, raw: int) -> DetectionResultOut:
     return DetectionResultOut(
         canteen_id=updated["id"],
-        detector_used=payload.source,
-        frames_processed=1,
-        raw_detected_people=payload.detected_people,
+        target=target,
+        queue=updated["queue"],
+        detector_used=backend,
+        frames_processed=frames,
+        raw_detected_people=raw,
         clamped_occupied=updated["occupied"],
         capacity=updated["capacity"],
         free=updated["free"],
@@ -329,6 +368,7 @@ def api_manual_count(
 async def api_count_from_media(
     canteen_id: int,
     file: UploadFile = File(...),
+    target: Target = Query(default="hall"),
     _: dict = Depends(require_staff),
 ):
     """
@@ -346,18 +386,23 @@ async def api_count_from_media(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
                 f"Неподдерживаемый формат файла «{ext or 'без расширения'}». "
-                "Загрузите фото (JPG, PNG, WEBP) или видео (MP4, AVI, MOV)."
+                "Загрузите фото (JPG, PNG, WEBP) или видео (MP4, AVI, MOV, MKV)."
             ),
         )
 
-    data = await file.read()
+    if target in stream_manager.snapshot().get(canteen_id, {}).get("targets", []):
+        raise HTTPException(status_code=409, detail="Эту точку сейчас считает камера. Остановите её, чтобы записать число из файла.")
+    too_big = HTTPException(
+        status_code=413,
+        detail=f"Файл слишком большой (максимум {config.MAX_UPLOAD_BYTES // (1024 * 1024)} МБ).",
+    )
+    if file.size is not None and file.size > config.MAX_UPLOAD_BYTES:
+        raise too_big
+    data = await file.read(config.MAX_UPLOAD_BYTES + 1)
     if not data:
         raise HTTPException(status_code=400, detail="Загруженный файл пуст.")
     if len(data) > config.MAX_UPLOAD_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"Файл слишком большой (максимум {config.MAX_UPLOAD_BYTES // (1024 * 1024)} МБ).",
-        )
+        raise too_big
 
     try:
         if ext in ALLOWED_IMAGE_EXTS:
@@ -372,21 +417,33 @@ async def api_count_from_media(
         raw_detected_people=raw_count,
         source=f"media_{backend}",
         record_log=True,
+        target=target,
     )
-    assert updated is not None
-    return DetectionResultOut(
-        canteen_id=updated["id"],
-        detector_used=backend,
-        frames_processed=frames,
-        raw_detected_people=raw_count,
-        clamped_occupied=updated["occupied"],
-        capacity=updated["capacity"],
-        free=updated["free"],
-        status=updated["status"],
-        status_label=updated["status_label"],
-        privacy_note=PRIVACY_NOTE,
-        updated_at=updated["updated_at"],
-    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Точка питания не найдена")
+    return _detection(updated, target, backend, frames, raw_count)
+
+
+@app.post("/api/canteens/{canteen_id}/count/frame", response_model=LiveFrameOut)
+async def api_count_device_frame(
+    canteen_id: int,
+    request: Request,
+    target: Target = Query(default="hall"),
+    crowded: bool = Query(default=False),
+    _: dict = Depends(require_staff),
+):
+    """Кадр с камеры ноутбука или телефона оператора. Кадр не сохраняется, в точку пишется сглаженное число."""
+    if not get_canteen(canteen_id):
+        raise HTTPException(status_code=404, detail="Точка питания не найдена")
+    data = await _read_frame(request)
+    try:
+        return await run_in_threadpool(stream_manager.device_frame, canteen_id, target, data, crowded=crowded)
+    except StreamConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Точка питания не найдена") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/canteens/{canteen_id}/stream/start")
@@ -403,15 +460,26 @@ def api_start_stream(
             canteen_id,
             mode=payload.mode,
             camera_source=payload.camera_source,
+            target=payload.target,
+            # Видео с диска вместо камеры — только для локальной проверки.
+            allow_files=test_tools_allowed(request),
         )
     except KeyError:
         raise HTTPException(status_code=404, detail="Точка питания не найдена")
+    except StreamConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    return {"ok": True, "canteen_id": canteen_id, "stream": label}
+    return {"ok": True, "canteen_id": canteen_id, "stream": label, "target": payload.target}
 
 
 @app.post("/api/canteens/{canteen_id}/stream/stop")
-def api_stop_stream(canteen_id: int, _: dict = Depends(require_staff)):
-    stopped = stream_manager.stop_stream(canteen_id)
+def api_stop_stream(
+    canteen_id: int,
+    target: Optional[Target] = Query(default=None),
+    _: dict = Depends(require_staff),
+):
+    if not get_canteen(canteen_id):
+        raise HTTPException(status_code=404, detail="Точка питания не найдена")
+    stopped = stream_manager.stop_stream(canteen_id, target)
     return {"ok": True, "canteen_id": canteen_id, "was_running": stopped}

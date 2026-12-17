@@ -7,11 +7,11 @@
   <title>Сервисы / Пульс РТУ МИРЭА</title>
   <link rel="icon" href="/static/assets/mirea.png">
   <link rel="preload" href="/static/assets/onest.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/static/pulse.css?v=8">
-  <link rel="stylesheet" href="/static/food-order.css?v=4">
-  <link rel="stylesheet" href="/static/order-ticket.css?v=3">
-  <link rel="stylesheet" href="/static/order-staff.css?v=2">
-  <script type="module" src="/static/pulse.js?v=11"></script>
+  <link rel="stylesheet" href="/static/pulse.css?v=15">
+  <link rel="stylesheet" href="/static/food-order.css?v=8">
+  <link rel="stylesheet" href="/static/order-ticket.css?v=4">
+  <link rel="stylesheet" href="/static/order-staff.css?v=6">
+  <script type="module" src="/static/pulse.js?v=17"></script>
 </head>
 <body>
   <header class="shell">
@@ -21,7 +21,7 @@
       <a href="/services" class="selected" aria-current="true" aria-label="Сервисы"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#services"></use></svg><span>Сервисы</span></a>
       <a href="https://pulse.mirea.ru/scanner" class="scanner" rel="noopener noreferrer" target="_blank" aria-label="QR-сканер в Пульсе"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#scan"></use></svg></a>
       <a href="https://pulse.mirea.ru/services/group" rel="noopener noreferrer" target="_blank" aria-label="Учебная группа в Пульсе"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#group"></use></svg><span>Учебная группа</span></a>
-      <button id="profile" class="profile" aria-label="Профиль" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#user"></use></svg><span id="roleLabel">Студент</span></button>
+      <button id="profile" class="profile" aria-label="Профиль" aria-haspopup="dialog" aria-controls="accountDialog"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#user"></use></svg><span id="roleLabel">Войти</span></button>
     </nav>
   </header>
 
@@ -43,6 +43,8 @@
             <a class="back" href="/services" aria-label="Назад к сервисам"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#back"></use></svg></a>
             <h1>Питание</h1>
           </div>
+          <button type="button" class="btn" id="cameraTest" aria-label="Тест камеры" title="Тест камеры" aria-haspopup="dialog" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#camera"></use></svg><span>Тест камеры</span></button>
+          <button type="button" class="btn square" id="manage" hidden aria-label="Панель оператора" title="Панель оператора" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#settings"></use></svg></button>
           <div id="campusPicker" hidden>
             <button type="button" class="btn" id="changeCampus" aria-haspopup="menu" aria-expanded="false" aria-controls="campusOptions">
               <span id="campusAddress">Выберите корпус</span>
@@ -50,13 +52,6 @@
               <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#next"></use></svg>
             </button>
             <div id="campusOptions" role="menu" aria-label="Корпуса" hidden></div>
-          </div>
-          <div class="tools">
-            <button type="button" class="btn" id="cameraTest" aria-label="Тест камеры" title="Тест камеры" aria-haspopup="dialog" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#camera"></use></svg><span>Тест камеры</span></button>
-            <button type="button" class="btn" id="staffEntry" aria-label="Вход для сотрудников" aria-haspopup="dialog" aria-controls="accountDialog" hidden>
-              <span>Вход для сотрудников</span><span>Сотрудникам</span><span>Вход</span>
-            </button>
-            <button type="button" class="btn square" id="manage" hidden aria-label="Панель оператора" title="Панель оператора" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#settings"></use></svg></button>
           </div>
         </div>
         <div id="cameraLoadError" class="notice" role="alert" hidden>
@@ -102,14 +97,42 @@
       <h2 id="accountTitle">Профиль</h2>
       <button class="close" type="button" data-dismiss aria-label="Закрыть"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"></use></svg></button>
     </div>
-    <form id="login" method="post" hidden>
-      <label>Логин<input name="username" autocomplete="username" value="staff" required></label>
-      <label>Пароль<input type="password" name="password" autocomplete="current-password" required></label>
-      <button type="submit" class="btn primary">Войти</button>
-    </form>
+    <div id="accountDetails" hidden>
+      <div class="accountIdentity">
+        <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#user"></use></svg>
+        <div><strong id="accountName"></strong><p id="accountUsername" class="hint"></p></div>
+      </div>
+      <button type="button" class="btn primary block" id="openStaff" hidden>Панель оператора</button>
+      <button type="button" class="btn block" id="logout">Выйти</button>
+    </div>
+    <div id="accountAccess">
+      <div id="accountModes" class="segmented" role="group" aria-label="Вход или регистрация">
+        <button type="button" data-mode="login" aria-pressed="true">Вход</button>
+        <button type="button" data-mode="register" aria-pressed="false">Регистрация</button>
+      </div>
+      <form id="login" method="post" novalidate>
+        <label id="accountNameField" hidden>Имя
+          <input name="display_name" maxlength="64" autocomplete="name" aria-errormessage="accountError" disabled required>
+        </label>
+        <label><span id="usernameLabel">Электронная почта</span>
+          <input type="email" name="username" maxlength="254" autocomplete="username" autocapitalize="none" spellcheck="false" aria-errormessage="accountError" required>
+        </label>
+        <div>
+          <label for="accountPassword">Пароль</label>
+          <div class="accountPasswordField">
+            <input id="accountPassword" type="password" name="password" maxlength="128" autocomplete="current-password" autocapitalize="none" spellcheck="false" aria-errormessage="accountError" required>
+            <button type="button" id="togglePassword" aria-controls="accountPassword" aria-label="Показать пароль">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/><path d="M3 3l18 18"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+        <button type="submit" id="accountSubmit" class="btn primary">Войти</button>
+      </form>
+    </div>
     <p class="notice" id="accountError" role="alert" hidden></p>
-    <button class="btn block" id="openStaff" hidden>Панель оператора</button>
-    <button class="link block" id="logout" hidden>Выйти</button>
+    <button type="button" id="switchAccountRole" class="link block">Войти как сотрудник</button>
   </dialog>
   <dialog id="operator" aria-labelledby="staffTitle">
     <div class="dialogHead">
@@ -119,10 +142,15 @@
     <label for="point">Точка питания</label>
     <select id="point"></select>
     <div class="staffInfo" id="current"></div>
+    <div class="staffInfo warn" id="streamState" role="status" hidden></div>
     <div class="fields">
       <form id="manual">
         <label for="occupied">Занято мест</label>
         <div class="inline"><input type="number" id="occupied" min="0" max="5000" required><button class="btn primary">Записать</button></div>
+      </form>
+      <form id="queueForm">
+        <label for="queueLen">В очереди</label>
+        <div class="inline"><input type="number" id="queueLen" min="0" max="500" required><button class="btn">Записать</button></div>
       </form>
       <form id="seats">
         <label for="capacity">Вместимость</label>
@@ -138,6 +166,9 @@
         </div>
         <div class="clockRow clockControls">
           <input type="time" id="orderTime" step="60" required value="12:00" aria-describedby="clockHint">
+          <select id="orderSpeed" aria-label="Скорость часов">
+            <option value="1">×1</option><option value="2">×2</option><option value="5">×5</option><option value="10">×10</option>
+          </select>
           <button type="submit" class="btn primary">Установить</button>
           <button type="button" class="link" id="restoreTime" hidden>Вернуть МСК</button>
         </div>
@@ -145,15 +176,20 @@
       </form>
     </section>
     <h3 class="divider">Источник данных</h3>
-    <p class="hint">Поток меняет число занятых мест каждые 3 секунды.</p>
-    <div class="inline">
-      <button class="btn" id="simulate" hidden>Запустить симулятор</button>
-      <button class="btn" id="stopStream">Остановить</button>
+    <div id="countTarget" class="segmented" role="group" aria-label="Что считает камера или файл">
+      <button type="button" data-target="hall" aria-pressed="true">Места в зале</button>
+      <button type="button" data-target="queue" aria-pressed="false">Очередь у кассы</button>
     </div>
-    <details>
+    <p class="hint" id="sourceHint">Камера считает людей каждую секунду, в прогноз попадает один замер в минуту. Кадры не сохраняются.</p>
+    <div class="inline sourceActions">
+      <button type="button" class="btn primary" id="deviceCamera"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#camera"></use></svg>Камера этого устройства</button>
+      <button type="button" class="btn" id="simulate" hidden>Запустить симулятор</button>
+      <button type="button" class="btn" id="stopStream" hidden>Остановить</button>
+    </div>
+    <details id="serverCamera">
       <summary>Камера на сервере</summary>
       <form class="inline" id="stream">
-        <input id="cameraSrc" type="text" aria-label="Индекс камеры или адрес потока" placeholder="0 или rtsp://…" required maxlength="256">
+        <input id="cameraSrc" type="text" aria-label="Номер камеры или адрес потока" placeholder="0 или rtsp://…" required maxlength="1024" autocomplete="off" spellcheck="false">
         <button class="btn">Подключить</button>
       </form>
     </details>
@@ -172,6 +208,7 @@
       <h2 id="cameraTitle">Тест камеры</h2>
       <button type="button" class="close" id="cameraClose" aria-label="Закрыть и выключить камеру"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"></use></svg></button>
     </div>
+    <p class="hint" id="cameraTarget" hidden></p>
     <div id="cameraStage">
       <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#camera"></use></svg>
       <video id="cameraVideo" autoplay muted playsinline hidden></video>
@@ -187,7 +224,7 @@
       <button type="button" class="btn square" id="cameraFlip" aria-label="Сменить камеру" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#flip"></use></svg></button>
       <label class="btn uploadPhoto"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#image"></use></svg>Выбрать фото<input id="cameraFile" type="file" accept="image/*"></label>
     </div>
-    <p class="hint">Кадры обрабатываются на этом компьютере и не сохраняются. Тест не меняет статистику столовых.</p>
+    <p class="hint" id="cameraNote">Кадры обрабатываются на этом компьютере и не сохраняются. Тест не меняет статистику столовых.</p>
   </dialog>
 </body>
 </html>

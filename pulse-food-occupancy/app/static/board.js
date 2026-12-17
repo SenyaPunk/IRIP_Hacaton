@@ -1,18 +1,18 @@
-// Табло выдачи «Готовится | Готово к выдаче». Открывается отдельным окном без входа: в данных только
+// Табло у стойки «Готовится | Готово к выдаче». Открывается отдельным окном без входа: в данных только
 // номера заказов. Обновляется по потоку событий, а при обрыве - каждые 10 секунд.
 import { beep, startShift } from './staff-shift.js';
-import { serverClock, time } from './moscow-time.js';
 import { pickupPlace } from './food-labels.js';
 
 const $ = id => document.getElementById(id);
 const [, , campus = 'v78', cafe = ''] = location.pathname.split('/').map(decodeURIComponent);
 const base = '/api/preorder/' + encodeURIComponent(campus) + '/api/v1/board/' + encodeURIComponent(cafe);
-const clock = serverClock();
+const clock = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' });
+let serverNow = () => Date.now();
 let shown = null;                     // номера в «Готово» при прошлой отрисовке: новые подсвечиваем
 let source = null, fallback = null, started = false;
 
 function tick() {
-  $('bdClock').textContent = time(clock.now());
+  $('bdClock').textContent = clock.format(new Date(serverNow()));
 }
 
 function item(order, fresh) {
@@ -39,7 +39,10 @@ function list(element, orders, text, fresh = new Set()) {
 }
 
 function render(data) {
-  clock.sync(data);
+  if (data.server_now) {
+    const start = Date.parse(data.server_now), stamp = performance.now(), speed = data.clock_speed ?? 1;
+    serverNow = () => start + (performance.now() - stamp) * speed;
+  }
   const place = pickupPlace(data, campus);
   $('bdTitle').textContent = place.name;
   $('bdWhere').textContent = place.detail;
@@ -109,6 +112,5 @@ if (!/^[a-z0-9-]{1,32}$/.test(cafe)) {
   $('bdWhere').textContent = 'Неизвестная точка выдачи. Откройте табло из панели сотрудника.';
 } else {
   setInterval(tick, 1000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
   load().then(() => connect());
 }

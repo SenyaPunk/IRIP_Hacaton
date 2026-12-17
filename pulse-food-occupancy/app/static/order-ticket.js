@@ -1,9 +1,14 @@
 import { qrDataURL } from './order-qr.js';
-import { orderSelect } from './order-select.js';
-import { foodText, pickupPlace } from './food-labels.js';
 import { enablePush, pushState, pushText } from './push.js';
-import { day, serverClock, time, timestamp } from './moscow-time.js';
+import { isAndroidApp, androidPush, enableAndroidPush } from './android-orders.js?v=1';
+import { orderSelect } from './order-select.js?v=2';
+import { morph } from './morph.js';
+import { foodText, pickupPlace } from './food-labels.js';
 
+const dates = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', timeZone: 'Europe/Moscow' });
+const times = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' });
+const time = iso => times.format(new Date(iso));
+const day = iso => dates.format(new Date(iso));
 const rub = n => Number(n).toLocaleString('ru-RU') + ' ₽';
 const active = ['awaiting_payment', 'paid', 'awaiting_decision', 'cooking', 'ready'];
 const statuses = {
@@ -23,42 +28,39 @@ function countdown(ms) {
   return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
 }
 
-function validTicket(ticket) {
-  return ticket && Number.isSafeInteger(ticket.order_id) && Number.isSafeInteger(ticket.number)
-    && Number.isInteger(ticket.ticket_version) && /^PF1[A-Z2-7]{26}$/.test(ticket.pickup_token)
-    && /^\d{6}$/.test(ticket.short_code);
-}
-
-function matchesTicket(order, ticket) {
-  return validTicket(ticket) && ticket.order_id === order.order_id && ticket.number === order.number
-    && ticket.ticket_version === order.ticket_version;
-}
-
-// Сохранённый код доступен без сети только в том же корпусе и профиле.
+// Сервер отдаёт секреты только в ответ на оформление или перевыпуск. Билеты
+// разных корпусов разделены, даже когда номера и первичные ключи совпадают.
 export function ticketStore(campus, account) {
   if (!account) throw new Error('Для просмотра заказа требуется профиль.');
   const prefix = `pulse_pickup:${campus.id}:${account}:`;
   const memory = new Map();
+  const personal = account.startsWith('user-');
   function get(id) {
     let ticket = memory.get(id);
+    if (personal) return ticket;
     try {
       const saved = JSON.parse(localStorage.getItem(prefix + id));
-      if (validTicket(saved) && saved.order_id === id && [saved.pickup_from, saved.pickup_to, saved.order_date]
-            .every(v => Number.isFinite(timestamp(v))) && (!ticket || ticket.ticket_version <= saved.ticket_version)) {
+      if (saved && Number.isSafeInteger(id) && saved.order_id === id && Number.isSafeInteger(saved.number)
+          && Number.isInteger(saved.ticket_version) && /^PF1[A-Z2-7]{26}$/.test(saved.pickup_token)
+          && /^\d{6}$/.test(saved.short_code) && [saved.pickup_from, saved.pickup_to, saved.order_date]
+            .every(v => Number.isFinite(Date.parse(v))) && (saved.paid === undefined || typeof saved.paid === 'boolean')
+          && (!ticket || ticket.ticket_version <= saved.ticket_version)) {
         ticket = saved;
       }
     } catch { /* При запрете хранилища код останется в открытом разделе. */ }
     return ticket;
   }
   function save(order, code) {
-    if (!matchesTicket(order, code)) return false;
     const old = get(order.order_id);
     if (old && old.ticket_version > code.ticket_version) return false;
     const { order_id, number, order_date, floor, counter, pickup_from, pickup_to, cafe_id, cafe_name } = order;
     const { short_code, pickup_token, ticket_version } = code;
+    // QR-код показываем только после оплаты: без сети решаем по последнему известному статусу.
+    const paid = order.status ? order.status !== 'awaiting_payment' : old?.paid !== false;
     const ticket = { order_id, number, order_date, floor, counter, pickup_from, pickup_to, cafe_id, cafe_name,
-      short_code, pickup_token, ticket_version };
+      short_code, pickup_token, ticket_version, paid };
     memory.set(order_id, ticket);
+    if (personal) return true;
     try {
       localStorage.setItem(prefix + order_id, JSON.stringify(ticket));
       return true;
@@ -66,9 +68,11 @@ export function ticketStore(campus, account) {
   }
   function remove(id) {
     memory.delete(id);
+    if (personal) return;
     try { localStorage.removeItem(prefix + id); } catch { /* Хранилище недоступно. */ }
   }
   function list() {
+    if (personal) return [...memory.values()];
     const ids = new Set(memory.keys());
     try {
       for (let i = 0; i < localStorage.length; i++) {
@@ -97,16 +101,23 @@ export function saveTicket(campus, order, account) {
   return ticketStore(campus, account).save(order, order);
 }
 
-export function renderTicket(root, { api, campus, testTools, escapeText: esc, order, back, onChange, repeat, account }) {
+export function renderTicket(root, { api, campus, testTools, escapeText: esc, order, back, onChange, repeat, account, onReady }) {
   const tickets = ticketStore(campus, account);
-  const where = order => pickupPlace(order, campus.id).address;
+  // «Юник, этаж 1», «Панадас-кафе, этаж 1, стойка В»; у старых билетов названия нет.
+  const where = o => pickupPlace(o, campus.id).address;
   const keys = new Map();
+  let qr, qrFailed;
   let current = order ?? null;
   let list = null, savedMethods = [], receiptsOnly = false;
   let saved = true, showCode = false, bank = null, confirm = '', busy = false, offline = false, push = 'checking';
   let selectedMethod = 'sbp', error = '', info = '', codeError = '';
   let closed = false, revision = 0, pendingRead = false;
-  const { now, sync: syncClock } = serverClock();
+  let now = () => Date.now();
+  function syncClock(data) {
+    if (!data.server_now) return;
+    const stamp = performance.now(), start = Date.parse(data.server_now);
+    now = () => start + (performance.now() - stamp) * (data.clock_speed ?? 1);
+  }
   if (order) {
     syncClock(order);
     if (order.pickup_token) saved = tickets.save(order, order);
@@ -120,8 +131,9 @@ export function renderTicket(root, { api, campus, testTools, escapeText: esc, or
       <span>${esc(i.name)}${i.halal ? ' (халяль)' : ''} × ${i.qty}</span>
       ${i.price_rub == null ? '' : `<span>${rub(i.qty * i.price_rub)}</span>`}</div>`).join('');
   }
+  let openReceipts = new Set();
   function receipt(r, o) {
-    return `<details data-receipt="${r.receipt_id}">
+    return `<details data-receipt="${r.receipt_id}" ${openReceipts.has(String(r.receipt_id)) ? 'open' : ''}>
       <summary>${receipts[r.kind] || 'Чек'} № ${r.receipt_id} / ${rub(r.amount_rub)}</summary>
       <p class="ot-muted">Заказ № ${o.number} / ${day(o.order_date)}${r.demo ? ' / Учебный чек' : ''}</p>
       ${lines(r.items)}
@@ -167,8 +179,7 @@ export function renderTicket(root, { api, campus, testTools, escapeText: esc, or
         ${testTools ? `<div class="ot-actions">${btn('bank:fail', 'Отказ банка')}${btn('bank:delay', 'Задержка платежа')}</div>` : ''}
         ${btn('methods', 'Сменить способ оплаты', 'link')}` :
         `${pending ? '<p>Банк ещё может подтвердить платёж.</p>' : ''}
-        <select aria-label="Способ оплаты" data-method>${options.map(([value, name]) =>
-          `<option value="${value}" ${value === selectedMethod ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select>
+        <div data-island="method"><select aria-label="Способ оплаты" data-method></select></div>
         ${btn('pay', `Оплатить ${rub(o.total_rub)}`, 'btn primary')}`}
     </section>`;
   }
@@ -184,11 +195,19 @@ export function renderTicket(root, { api, campus, testTools, escapeText: esc, or
   function pickup(o) {
     if (o.status && !active.includes(o.status)) return '';
     const ticket = tickets.get(o.order_id);
-    const available = matchesTicket(o, ticket);
+    if (o.status ? o.status === 'awaiting_payment' : ticket?.paid === false) return `<section class="ot-block ot-pickup">
+      <h3>Выдача заказа № ${o.number}</h3>
+      <p class="ot-muted">QR-код для получения появится после оплаты.</p>
+      ${notice(o)}
+    </section>`;
+    const available = ticket && ticket.ticket_version === o.ticket_version;
+    const failed = available && qrFailed === ticket.pickup_token;
     return `<section class="ot-block ot-pickup">
       ${available ? `<h3>Выдача заказа № ${o.number}</h3>
-        <img class="ot-qr" width="188" height="188" alt="QR-код для получения заказа № ${o.number}">
-        <p>${o.status === 'ready' ? 'Покажите QR-код при получении' : 'Код действует, когда заказ готов'}</p>
+        ${failed ? '' : `<img class="ot-qr" width="188" height="188" ${qr?.token === ticket.pickup_token ? `src="${qr.url}"` : ''}
+          alt="QR-код для получения заказа № ${o.number}">`}
+        <p>${failed ? 'QR-код недоступен. Назовите номер заказа и шестизначный код.'
+          : o.status === 'ready' ? 'Покажите QR-код при получении' : 'Код действует, когда заказ готов'}</p>
         ${!saved ? '<p class="ot-warning">Не удалось сохранить код на устройстве. Запишите номер и код заказа.</p>' : ''}
         ${showCode ? `<strong class="ot-number">${esc(ticket.short_code)}</strong>` : ''}
         ${btn('code', showCode ? 'Скрыть код' : 'Показать код')}` :
@@ -209,7 +228,7 @@ export function renderTicket(root, { api, campus, testTools, escapeText: esc, or
   }
   function summary(o) {
     const canCancel = ['awaiting_payment', 'paid', 'awaiting_decision'].includes(o.status);
-    const extraTime = o.status === 'cooking' && o.cancel_until && timestamp(o.cancel_until) > now();
+    const extraTime = o.status === 'cooking' && o.cancel_until && Date.parse(o.cancel_until) > now();
     const paid = o.payments?.some(p => p.status === 'succeeded');
     const actions = (canCancel || extraTime) && !offline;
     return `<section class="ot-block">
@@ -239,7 +258,6 @@ export function renderTicket(root, { api, campus, testTools, escapeText: esc, or
     </div>`;
   }
 
-  let qr;
   async function drawQR(img, o) {
     const ticket = tickets.get(o.order_id);
     if (!ticket) return;
@@ -248,9 +266,9 @@ export function renderTicket(root, { api, campus, testTools, escapeText: esc, or
       if (closed || !root.contains(img)) return;
       img.src = qr.url;
     } catch {
-      if (closed || !root.contains(img)) return;
-      img.hidden = true;
-      img.nextElementSibling.textContent = 'QR-код недоступен. Назовите номер заказа и шестизначный код.';
+      // Ошибка остаётся в разметке: следующие обновления экрана не возвращают пустую картинку.
+      qrFailed = ticket.pickup_token;
+      if (!closed) draw();
     }
   }
 
@@ -258,27 +276,28 @@ export function renderTicket(root, { api, campus, testTools, escapeText: esc, or
     if (!current) return;
     const timer = root.querySelector('[data-time="pay"]');
     if (timer) {
-      const left = timestamp(current.pay_by) - now();
+      const left = Date.parse(current.pay_by) - now();
       timer.textContent = left > 0 ? countdown(left) : isPending(current) ? 'Проверяем платёж' : 'Время вышло';
       const pay = root.querySelector('[data-ticket="pay"]');
       if (pay) pay.disabled = left <= 0 || busy;
     }
     const answer = root.querySelector('[data-time="answer"]');
     if (answer) {
-      const left = timestamp(current.decision.expires_at) - now();
+      const left = Date.parse(current.decision.expires_at) - now();
       answer.textContent = countdown(left);
       for (const button of root.querySelectorAll('.ot-decision button')) button.disabled = left <= 0 || busy;
     }
-    if (current.status === 'cooking' && current.cancel_until && timestamp(current.cancel_until) <= now())
+    if (current.status === 'cooking' && current.cancel_until && Date.parse(current.cancel_until) <= now())
       root.querySelector('.ot-cancel')?.remove();
   }
 
   function draw() {
     if (closed) return;
     const focus = root.contains(document.activeElement) ? document.activeElement.dataset.ticket : null;
-    const opened = new Set(Array.from(root.querySelectorAll('[data-receipt][open]'), el => el.dataset.receipt));
+    openReceipts = new Set(Array.from(root.querySelectorAll('[data-receipt][open]'), el => el.dataset.receipt));
     const title = current ? 'Мой заказ' : receiptsOnly ? 'Чеки' : 'Мои заказы';
-    root.innerHTML = `<section class="ot-view">
+    // Меняется только то, что изменилось: QR-код, список оплаты и фокус остаются на месте.
+    morph(root, `<section class="ot-view">
       <div class="ot-head">
         ${btn('back', arrow('back') + 'К меню', 'link')}
         <h2>${title}</h2>
@@ -288,22 +307,40 @@ export function renderTicket(root, { api, campus, testTools, escapeText: esc, or
       ${error ? `<p class="ot-warning" role="alert">${esc(error)}</p>` : ''}
       ${info ? `<p class="ot-muted" role="status">${esc(info)}</p>` : ''}
       ${current ? detail(current) : history()}
-    </section>`;
-    orderSelect(root.querySelector('[data-method]'));
-    for (const el of root.querySelectorAll('[data-receipt]')) el.open = opened.has(el.dataset.receipt);
+    </section>`);
     for (const button of root.querySelectorAll('[data-ticket]')) {
       if (busy) button.disabled = true;
-      if (button.dataset.ticket === focus) button.focus({ preventScroll: true });
+      if (button.dataset.ticket === focus && document.activeElement !== button) button.focus({ preventScroll: true });
     }
+    fillMethods();
     tick();
     const img = root.querySelector('.ot-qr');
     if (img) drawQR(img, current);
+    if (current || list || offline) onReady?.();
+  }
+  function fillMethods() {
+    const select = root.querySelector('[data-method]');
+    if (!select) return;
+    const options = [['sbp', methods.sbp], ['card', methods.card], ...savedMethods.map(m => ['saved_card:' + m.id, m.title])];
+    const signature = JSON.stringify(options);
+    if (select.signature !== signature) {
+      select.signature = signature;
+      select.replaceChildren(...options.map(([value, name]) => new Option(name, value)));
+    }
+    if (!options.some(([value]) => value === selectedMethod)) selectedMethod = options[0][0];
+    select.value = selectedMethod;
+    select.disabled = busy;
+    orderSelect(select);
   }
 
   // Синхронизация по часам сервера важна и при ускорении демо. Тиканье таймера
   // и обновление состояния без изменений не перерисовывают QR-код или кнопки.
-  async function refresh() {
-    if (closed || busy || pendingRead) return;
+  // force: перерисовать и без изменений в заказе (после действия студента), но только один раз.
+  async function refresh(force = false) {
+    if (closed || busy || pendingRead) {
+      if (force && !closed) draw();
+      return;
+    }
     const version = revision;
     pendingRead = true;
     try {
@@ -328,19 +365,21 @@ export function renderTicket(root, { api, campus, testTools, escapeText: esc, or
         if (!active.includes(o.status) && !isPending(o)) tickets.remove(o.order_id);
         else if (changed) {
           const code = tickets.get(o.order_id);
-          if (matchesTicket(o, code)) {
+          if (code?.ticket_version === o.ticket_version) {
             const ok = tickets.save(o, code);
             if (current) saved = ok;
           }
         }
       }
-      const missing = current && active.includes(current.status) && !matchesTicket(current, tickets.get(current.order_id));
-      if (changed || reconnect) draw();
+      if (changed || reconnect || force) draw();
+      // Код выдачи не меняется. На другом устройстве показываем тот же код, загрузив его с сервера.
+      const missing = current && active.includes(current.status) && current.status !== 'awaiting_payment'
+        && tickets.get(current.order_id)?.ticket_version !== current.ticket_version;
       if (missing && !codeError) {
         try {
           const code = await api('/orders/' + current.order_id + '/pickup-token');
           if (closed || version !== revision) return;
-          if (!matchesTicket(current, code)) throw new Error('Некорректный код выдачи');
+          if (code.order_id !== current.order_id || code.ticket_version !== current.ticket_version) throw new Error('Некорректный код выдачи');
           saved = tickets.save(current, code);
         } catch (e) {
           if (closed || version !== revision) return;
@@ -351,7 +390,10 @@ export function renderTicket(root, { api, campus, testTools, escapeText: esc, or
     } catch (e) {
       if (closed || version !== revision) return;
       if (!e.status) {
-        if (offline && (current || list)) return;
+        if (offline && (current || list)) {
+          if (force) draw();
+          return;
+        }
         offline = true;
         if (!current && !list) list = tickets.list();
       } else {
@@ -416,6 +458,10 @@ export function renderTicket(root, { api, campus, testTools, escapeText: esc, or
       return;
     }
     if (action === 'push') {
+      if (isAndroidApp) {
+        enableAndroidPush();
+        return;
+      }
       button.disabled = true;
       try { push = await enablePush(api); } catch { error = 'Не удалось включить уведомления. Повторите попытку.'; }
       if (!closed) draw();
@@ -435,15 +481,15 @@ export function renderTicket(root, { api, campus, testTools, escapeText: esc, or
       pendingRead = false;
       busy = true;
       error = info = '';
+      root.classList.add('ot-busy');
       for (const b of root.querySelectorAll('[data-ticket], [data-method], .order-select')) b.disabled = true;
       try { await mutate(action, value); }
       catch (e) { error = e.message || 'Не удалось сохранить изменения. Повторите попытку.'; }
-      finally {
-        busy = false;
-        confirm = '';
-        draw();
-        refresh();
-      }
+      busy = false;
+      confirm = '';
+      // Ответ банка и свежий заказ показываем одним обновлением: блоки не догружаются по очереди.
+      await refresh(true);
+      root.classList.remove('ot-busy');
       return;
     }
     draw();
@@ -456,15 +502,22 @@ export function renderTicket(root, { api, campus, testTools, escapeText: esc, or
     if (e.target.matches('[data-method]')) selectedMethod = e.target.value;
   }, options);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); }, options);
-  window.addEventListener('online', refresh, options);
+  window.addEventListener('online', () => refresh(), options);
   window.addEventListener('storage', e => {
     if (current && e.key?.endsWith(':' + current.order_id)) refresh();
   }, options);
   draw();
   refresh();
-  pushState(api).then(state => {
+  if (isAndroidApp) {
+    const updatePush = () => {
+      push = androidPush;
+      if (!closed && !busy) draw();
+    };
+    window.addEventListener('food-notifications', updatePush, options);
+    updatePush();
+  } else pushState(api).then(state => {
     push = state;
-    if (!closed && !busy && current && ['paid', 'cooking', 'awaiting_decision'].includes(current.status)) draw();
+    if (!closed && !busy && state !== 'no-key') draw();
   });
   if (testTools) api('/me/payment-methods').then(data => {
     savedMethods = data.methods;

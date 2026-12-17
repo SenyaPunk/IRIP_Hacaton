@@ -1,10 +1,9 @@
 from pathlib import Path
 from typing import Optional
 
-from app.config import MIN_FORECAST_SAMPLES
+from app import config
 from app.database import get_conn
-from app.models import ForecastHourPoint, ForecastOut, compute_status
-from app.time_utils import moscow_now
+from app.models import ForecastHourPoint, ForecastOut, now_local, status_for_pct
 
 DAY_NAMES = [
     "Понедельник",
@@ -16,23 +15,52 @@ DAY_NAMES = [
     "Воскресенье",
 ]
 
+# Сначала усредняем каждый день отдельно, потом дни между собой: час, когда камера работала дольше,
+# не перевешивает остальные. Отрезок — 15 минут, чтобы перемена не размазывалась по всему часу.
+SLOTS_QUERY = """
+    WITH per_day AS (
+        SELECT substr(recorded_at, 1, 10) AS day,
+               (hour * 60 + minute) / :slot AS slot,
+               AVG(CAST(occupied AS REAL) * 100.0 / CASE WHEN capacity > 0 THEN capacity ELSE 1 END) AS pct,
+               AVG(occupied) AS occupied,
+               COUNT(*) AS samples
+          FROM occupancy_logs
+         WHERE canteen_id = :canteen AND day_of_week = :dow AND {sources}
+         GROUP BY day, slot
+    )
+    SELECT slot, AVG(pct) AS avg_pct, AVG(occupied) AS avg_occupied, SUM(samples) AS samples
+      FROM per_day
+     GROUP BY slot
+     ORDER BY slot
+"""
+REAL = "source != 'historical_seed'"
+ANY = "1 = 1"
+
+
+def _count(conn, canteen_id: int, dow: int, sources: str) -> tuple[int, int]:
+    row = conn.execute(
+        f"SELECT COUNT(*), COUNT(DISTINCT substr(recorded_at, 1, 10)) FROM occupancy_logs "
+        f"WHERE canteen_id = ? AND day_of_week = ? AND {sources}",
+        (canteen_id, dow),
+    ).fetchone()
+    return int(row[0]), int(row[1])
+
 
 def build_forecast(
     canteen_id: int,
-    day_of_week: Optional[int] = None,
+    day_of_week: int,
     db_path: Optional[Path] = None,
 ) -> Optional[ForecastOut]:
     """
     Строит прогноз «Когда людно» (История 4):
-    - агрегирует накопленную статистику по часам выбранного дня недели;
-    - выделяет пиковый час и ближайшее «тихое» окно;
+    - средняя загрузка выбранного дня недели по 15-минутным отрезкам;
+    - пиковый отрезок и ближайшее «тихое» окно;
+    - если настоящих замеров достаточно, придуманная демо-история не используется;
     - при недостатке данных (< MIN_FORECAST_SAMPLES) возвращает понятную заглушку.
     """
-    now = moscow_now()
-    if day_of_week is None:
-        day_of_week = now.weekday()
     if day_of_week < 0 or day_of_week > 6:
         raise ValueError("day_of_week должен быть от 0 (Пн) до 6 (Вс)")
+    slot = config.FORECAST_SLOT_MINUTES
 
     with get_conn(db_path) as conn:
         canteen = conn.execute(
@@ -42,12 +70,15 @@ def build_forecast(
         if not canteen:
             return None
 
-        total_samples = conn.execute(
-            "SELECT COUNT(*) FROM occupancy_logs WHERE canteen_id = ? AND day_of_week = ?",
-            (canteen_id, day_of_week),
-        ).fetchone()[0]
+        sources = REAL
+        total_samples, days = _count(conn, canteen_id, day_of_week, REAL)
+        demo = False
+        if total_samples < config.MIN_FORECAST_SAMPLES and config.DEMO_HISTORY:
+            with_demo, demo_days = _count(conn, canteen_id, day_of_week, ANY)
+            if with_demo > total_samples:
+                sources, total_samples, days, demo = ANY, with_demo, demo_days, True
 
-        if total_samples < MIN_FORECAST_SAMPLES:
+        if total_samples < config.MIN_FORECAST_SAMPLES:
             return ForecastOut(
                 canteen_id=canteen["id"],
                 canteen_name=canteen["name"],
@@ -55,62 +86,51 @@ def build_forecast(
                 day_name=DAY_NAMES[day_of_week],
                 has_enough_data=False,
                 total_samples=total_samples,
-                min_required_samples=MIN_FORECAST_SAMPLES,
+                min_required_samples=config.MIN_FORECAST_SAMPLES,
+                slot_minutes=slot,
                 message=(
                     f"Недостаточно данных для прогноза на {DAY_NAMES[day_of_week].lower()}: "
-                    f"собрано {total_samples} из {MIN_FORECAST_SAMPLES} замеров. "
+                    f"собрано {total_samples} из {config.MIN_FORECAST_SAMPLES} замеров. "
                     "График появится автоматически после накопления статистики."
                 ),
                 hours=[],
             )
 
         rows = conn.execute(
-            """
-            SELECT
-                hour,
-                AVG(occupied) AS avg_occupied,
-                AVG(CAST(occupied AS REAL) / CASE WHEN capacity > 0 THEN capacity ELSE 1 END * 100.0) AS avg_pct,
-                COUNT(*) AS samples
-            FROM occupancy_logs
-            WHERE canteen_id = ? AND day_of_week = ?
-            GROUP BY hour
-            ORDER BY hour
-            """,
-            (canteen_id, day_of_week),
+            SLOTS_QUERY.format(sources=sources),
+            {"slot": slot, "canteen": canteen_id, "dow": day_of_week},
         ).fetchall()
 
-    cap = max(1, int(canteen["capacity"]))
     points: list[ForecastHourPoint] = []
     for r in rows:
-        avg_occ = round(float(r["avg_occupied"]), 1)
+        start = int(r["slot"]) * slot
         avg_pct = round(max(0.0, min(100.0, float(r["avg_pct"]))), 1)
-        status, _, _ = compute_status(int(round(avg_occ)), cap)
-        h = int(r["hour"])
         points.append(
             ForecastHourPoint(
-                hour=h,
-                label=f"{h:02d}:00",
-                avg_occupied=avg_occ,
+                hour=start // 60,
+                minute=start % 60,
+                label=f"{start // 60:02d}:{start % 60:02d}",
+                avg_occupied=round(float(r["avg_occupied"]), 1),
                 avg_pct=avg_pct,
                 samples=int(r["samples"]),
-                status=status,
+                status=status_for_pct(avg_pct)[0],
             )
         )
 
     peak_point = max(points, key=lambda p: p.avg_pct)
     peak_point.is_peak = True
 
-    # Ближайшее «тихое» окно:
-    # если выбран сегодняшний день — ищем среди оставшихся часов (>= текущего часа) самый тихий вариант (<50% или минимум);
-    # для другого дня — самый тихий час среди дневных часов (10..17), иначе общий минимум.
+    # Ближайшее «тихое» окно: сегодня — среди оставшихся отрезков, в другой день — среди дневных 10:00–17:59.
+    now = now_local()
     if day_of_week == now.weekday():
-        upcoming = [p for p in points if p.hour >= now.hour]
+        current = now.hour * 60 + now.minute
+        upcoming = [p for p in points if p.hour * 60 + p.minute + slot > current]
         candidates = upcoming if upcoming else points
     else:
         daytime = [p for p in points if 10 <= p.hour <= 17]
         candidates = daytime if daytime else points
 
-    free_candidates = [p for p in candidates if p.avg_pct < 50.0]
+    free_candidates = [p for p in candidates if p.avg_pct < config.MODERATE_THRESHOLD_PCT and not p.is_peak]
     quiet_point = free_candidates[0] if free_candidates else min(candidates, key=lambda p: p.avg_pct)
     quiet_point.is_quiet_recommended = True
 
@@ -121,7 +141,7 @@ def build_forecast(
         day_name=DAY_NAMES[day_of_week],
         has_enough_data=True,
         total_samples=total_samples,
-        min_required_samples=MIN_FORECAST_SAMPLES,
+        min_required_samples=config.MIN_FORECAST_SAMPLES,
         message=None,
         peak_hour=peak_point.hour,
         peak_label=peak_point.label,
@@ -129,5 +149,8 @@ def build_forecast(
         quiet_hour=quiet_point.hour,
         quiet_label=quiet_point.label,
         quiet_pct=quiet_point.avg_pct,
+        slot_minutes=slot,
+        days_observed=days,
+        demo_data=demo,
         hours=points,
     )

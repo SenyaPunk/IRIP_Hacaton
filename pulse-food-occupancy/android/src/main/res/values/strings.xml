@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Питание</string>
+    <string name="orders_channel">Готовность заказов</string>
+    <string name="tracking_channel">Статус заказа</string>
+    <string name="tracking">Следим за заказом</string>
+    <string name="tracking_hint">Сообщим, когда можно будет забрать заказ.</string>
+    <string name="reconnecting">Восстанавливаем связь с кухней…</string>
+    <string name="ready_title">Заказ № %1$d готов</string>
+    <string name="pickup_hint">Нажмите, чтобы посмотреть время и место выдачи.</string>
+    <string name="push_retry">Не удалось включить уведомления. Откройте заказ ещё раз.</string>
+    <string name="loading">Загрузка</string>
+    <string name="retry">Повторить</string>
+    <string name="unavailable">Сервис временно недоступен</string>
+    <string name="offline">Нет подключения</string>
+    <string name="offline_hint">Проверьте интернет и попробуйте ещё раз.</string>
+    <string name="server_hint">Не удалось загрузить страницу. Попробуйте ещё раз через минуту.</string>
+    <string name="external_error">Нет браузера для открытия ссылки.</string>
+    <string name="picker_error">Не удалось открыть выбранный файл.</string>
+    <string name="camera_denied">Чтобы использовать камеру, разрешите доступ в настройках приложения.</string>
+</resources>

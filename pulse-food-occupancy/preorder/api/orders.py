@@ -38,14 +38,14 @@ class CartItemIn(BaseModel):
 
 
 class QuoteIn(BaseModel):
-    items: list[CartItemIn] = Field(min_length=1, max_length=20)
+    items: list[CartItemIn] = Field(min_length=1)
     mode: Literal["asap", "scheduled"] = "asap"
     wanted: AwareDatetime | None = None       # «Ко времени»: желаемый интервал
     allow_earlier: bool = False               # «Можно раньше»
-    dine: Literal["takeaway", "dine_in"] = "takeaway"
+    dine: Literal["takeaway"] = "takeaway"     # только на вынос: заказ «В зале» не принимается
     exclude_allergens: list[str] = Field(default_factory=list, max_length=20)   # нигде не сохраняется
     cart_version: int | None = None           # экран показывает только ответ с последней версией корзины
-    point: str | None = Field(default=None, min_length=1, max_length=32)   # точка питания: Юник, Панда-кафе…
+    point: str | None = Field(default=None, min_length=1, max_length=32)   # точка питания: Юник, Панадас-кафе…
 
     @model_validator(mode="after")
     def wanted_for_scheduled(self):
@@ -97,7 +97,7 @@ def post_quotes(body: QuoteIn, user: TokenUser = Depends(require_role("student")
 @router.post("/orders", status_code=201)
 def post_order(body: OrderIn, request: Request, user: TokenUser = Depends(require_role("student")),
                db: Session = Depends(get_db)) -> JSONResponse:
-    """Создать заказ и сохранить код для последующего показа владельцу."""
+    """«Оформить»: заказ, резерв до срока оплаты и QR-код. Код хранится зашифрованным, чтобы показать его снова."""
     idem = idempotency.begin(db, request, user.id, body.model_dump(mode="json"), keep_response=True)
     if idem.replay is not None:
         return with_fresh_timer(idem.replay)
@@ -147,6 +147,6 @@ def cancel_my_order(order_id: int, request: Request, user: TokenUser = Depends(r
 @router.get("/orders/{order_id}/pickup-token")
 def get_pickup_ticket(order_id: int, request: Request, user: TokenUser = Depends(require_role("student")),
                       db: Session = Depends(get_db)) -> JSONResponse:
-    """Показать владельцу тот же QR и тот же шестизначный код активного заказа."""
+    """Тот же QR и тот же шестизначный код активного заказа. Сменить код нельзя."""
     ticket = pickup_ticket(db, request.app.state.settings.code_secret, user.id, order_id)
     return JSONResponse(ticket, headers={"Cache-Control": "private, no-store"})

@@ -226,8 +226,21 @@ def surely_no_plan(dishes: list[Dish], T: int, now_min: int, kitchen: Kitchen) -
     assembly = range(max(now_min + PAY_MIN, T - ASSEMBLY_WAIT), T)
     if not any(fits(kitchen, used, lane, s, 1) for s in assembly for lane in lanes):
         return True
-    for work, lead, hold in {(d.work, d.lead, d.hold) for d in dishes if d.work > 0}:
+    # У одинаковых порций одно и то же окно готовки. Проверяем его вместимость до перебора:
+    # например, свободные минуты за полчаса до выдачи не помогут приготовить горячий кофе.
+    for (work, lead, hold), qty in Counter((d.work, d.lead, d.hold) for d in dishes if d.work > 0).items():
         starts = range(max(now_min + PAY_MIN, T + SLOT - lead - hold), T - 1 - lead + 1)   # сборка не позже T − 1
+        if qty > 1:
+            end = starts.stop - 1 + work
+            possible = 0
+            for w in range(starts.start - starts.start % WINDOW, end, WINDOW):
+                length = min(w + WINDOW, end) - max(w, starts.start)
+                for lane in lanes:
+                    cap = kitchen.cap_at.get((lane, w), kitchen.lane_cap)
+                    occupied = sum(1 for m in used[lane] if w <= m < w + WINDOW)
+                    possible += min(length, max(0, cap - occupied))
+            if possible < qty * work:
+                return True
         if not any(fits(kitchen, used, lane, s, work) for s in starts for lane in lanes):
             return True
     return False
@@ -279,14 +292,17 @@ def find_slot(db: Session, cart: list[CartLine], cafe: SlotCafe, mode: str, want
 
     since = window_start(start)
     until = to_dt(day, max(order))
-    kitchen_day = load_kitchen_day(db, cafe.id, since, until)
     slots = load_slots(db, cafe.id, since, to_dt(day, max(order) + SLOT + cafe.hold_min))
+    bags = bags_for(cart, cafe.items_per_bag)
+    if not any(t in slots and slots[t].counter_used + bags <= slots[t].counter_cap for t in order):
+        return None
+    kitchen_day = load_kitchen_day(db, cafe.id, since, until)
     stuck = 0 if dine_in else count_to_remove(db, cafe.id)
     dishes = expand(cart)
-    bags = bags_for(cart, cafe.items_per_bag)
     hold_extra = SLOT + cafe.hold_min                # хранение после начала интервала: интервал и срок хранения
 
     best = None
+    failed_plans = set()
     for index, T in enumerate(order):
         recommend = best is None and index < preferred
         if not recommend and available is not None and to_dt(day, T) in available:
@@ -298,10 +314,18 @@ def find_slot(db: Session, cart: list[CartLine], cafe: SlotCafe, mode: str, want
             continue                                 # сначала дешёвые проверки, потом планировщик
         low = earliest_minute(dishes, T, now_min)
         kitchen = kitchen_day.kitchen(low - low % WINDOW, T)
+        # При поиске на весь день не повторяем перебор для одинаково загруженных окон.
+        # Смещения от времени выдачи учитывают и доступное до него время на оплату.
+        pattern = (T - low, tuple((lane, T - w, cap) for (lane, w), cap in kitchen.cap_at.items()),
+                   frozenset((lane, T - m) for lane, minutes in kitchen.busy.items() for m in minutes))
+        if pattern in failed_plans:
+            continue
         if surely_no_plan(dishes, T, now_min, kitchen):
+            failed_plans.add(pattern)
             continue
         plan = plan_order(dishes, T, now_min, kitchen, assembly_by_cook=cafe.assembly_by_cook, pay_min=PAY_MIN)
         if plan is None:
+            failed_plans.add(pattern)
             continue
         assembly = next(seg.start for seg in plan if seg.kind == "assembly")
         if not dine_in and not shelf_free(slots, assembly - assembly % SLOT, T, cafe.shelf_cells, stuck):

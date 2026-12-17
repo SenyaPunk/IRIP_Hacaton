@@ -1,22 +1,37 @@
+import { setupAccount } from './account.js?v=1';
+import { androidSession } from './android-orders.js?v=1';
+import { time as clock, weekday } from './moscow-time.js';
 import { foodAccess } from './food-access.js';
 import { foodText, splitPlace } from './food-labels.js';
-import { serverClock, weekday } from './moscow-time.js';
 import { operatorClock } from './operator-clock.js';
+import { morph } from './morph.js';
+import { orderSelect } from './order-select.js?v=2';
 
 const $ = id => document.getElementById(id);
 const icon = name => `<svg class="icon" aria-hidden="true"><use href="/static/icons.svg#${name}"></use></svg>`;
 const escapeText = text => String(text).replace(/[&<>]/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;'}[c]));
 const pct = n => n.toLocaleString('ru-RU', { maximumFractionDigits: 1 }) + '%';
-const tokenKey = 'pulse_food_token';
+const plural = (n, one, few, many) => {
+  const tens = n % 100, ones = n % 10;
+  if (tens >= 11 && tens <= 14) return many;
+  return ones === 1 ? one : ones >= 2 && ones <= 4 ? few : many;
+};
+function ago(seconds) {
+  if (seconds < 60) return 'только что';
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} мин назад`;
+  const hours = Math.round(minutes / 60);
+  return hours < 24 ? `${hours} ч назад` : 'давно';
+}
+const sessionEvent = 'pulse_food_session_changed';
 const campusKey = 'pulse_food_campus';
 const isFood = location.pathname === '/services/food';
 const isWide = matchMedia('(min-width: 992px)');
 const days = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
-const clock = serverClock();
 const state = {
-  token: localStorage.getItem(tokenKey), user: null, places: [], campuses: [], campus: null,
-  testTools: false, account: null, openHistory: false,
-  focus: null, day: weekday(clock.now()), followToday: true,
+  user: null, sessionReady: false, loginRequired: false, savedCampus: null, places: [], campuses: [], campus: null,
+  testTools: false, operatorClock: false, account: null,
+  focus: null, day: weekday(Date.now()), openHistory: false,
 };
 
 $('services').hidden = isFood;
@@ -34,83 +49,63 @@ for (const dialog of document.querySelectorAll('dialog')) {
   });
 }
 
-async function api(path, method = 'GET', body, token = localStorage.getItem(tokenKey)) {
+async function api(path, method = 'GET', body) {
   const headers = {};
-  if (token) headers.Authorization = 'Bearer ' + token;
+  if (state.account && path.startsWith('preferences/')) headers['X-Expected-Account'] = state.account;
   if (body && !(body instanceof FormData)) {
     headers['Content-Type'] = 'application/json';
     body = JSON.stringify(body);
   }
   const response = await fetch('/api/' + path, { method, headers, body });
-  const result = await response.json();
+  const result = await response.json().catch(() => ({
+    detail: response.status === 413 ? 'Файл слишком большой.' : 'Сервер ответил с ошибкой. Повторите попытку.',
+  }));
   if (!response.ok) {
-    if (response.status === 401 && method !== 'GET' && path !== 'auth/login' && token === state.token) setSession(null);
+    if (response.status === 401 && state.user) location.reload();
     const msg = typeof result.detail === 'string' ? result.detail : 'Проверьте введённые данные.';
     throw new Error(msg);
   }
   return result;
 }
 
-function setSession(session) {
-  state.token = session?.token;
-  state.user = session?.user;
-  if (state.token) localStorage.setItem(tokenKey, state.token);
-  else localStorage.removeItem(tokenKey);
-  const staff = state.user?.role === 'staff';
-  if (currentlyOrdering()) prepareOrder();
-  $('roleLabel').textContent = staff ? 'Оператор' : 'Студент';
-  $('openStaff').hidden = !staff || !isFood;
-  $('logout').hidden = !state.token;
-  $('manage').hidden = !staff;
-  $('staffEntry').hidden = staff;
-  $('login').hidden = staff;
-  $('accountTitle').textContent = staff ? 'Оператор' : 'Вход для сотрудников';
+function sessionChanged() {
+  androidSession();
+  try { localStorage.setItem(sessionEvent, String(Date.now())); } catch { /* Сессия хранится в cookie. */ }
+  location.reload();
 }
 
-function profile() {
-  $('accountError').hidden = true;
-  $('accountDialog').showModal();
-  if (!$('login').hidden) $('login').elements.password.focus();
-}
-$('profile').onclick = profile;
-$('staffEntry').onclick = profile;
+const accountUI = setupAccount({ onChange: sessionChanged, onStaff: openStaff, isFood });
 $('manage').onclick = openStaff;
-$('openStaff').onclick = openStaff;
+window.addEventListener('storage', e => { if (e.key === sessionEvent) location.reload(); });
+window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 
-async function logout() {
-  if (state.token) await api('auth/logout', 'POST').catch(() => {});
-  setSession(null);
+function applySession(health) {
+  if (state.sessionReady && state.account !== health.account) {
+    androidSession();
+    location.reload();
+    return;
+  }
+  state.account = health.account;
+  state.user = health.user;
+  state.loginRequired = health.login_required;
+  if (!state.sessionReady) androidSession(state.user?.role === 'student' ? state.account : '');
+  state.sessionReady = true;
+  accountUI.setUser(state.user);
+  $('manage').hidden = state.user?.role !== 'staff';
 }
-$('logout').onclick = async () => {
-  await logout();
-  $('accountDialog').close();
-};
 
-$('accountDialog').addEventListener('close', () => {
-  $('login').reset();
-});
-$('login').onsubmit = async event => {
-  event.preventDefault();
-  const form = event.currentTarget;
-  const submit = form.querySelector('button');
-  submit.disabled = true;
-  $('accountError').hidden = true;
-  try {
-    const session = await api('auth/login', 'POST', Object.fromEntries(new FormData(form)));
-    if (!$('accountDialog').open || session.user.role !== 'staff') {
-      await api('auth/logout', 'POST', undefined, session.token).catch(() => {});
-      if (!$('accountDialog').open) return;
-      throw new Error('Для входа нужна учётная запись сотрудника.');
-    }
-    setSession(session);
-    $('accountDialog').close();
-    if (isFood && !currentlyOrdering()) openStaff();
-  } catch (error) {
-    $('accountError').textContent = error.message;
-    $('accountError').hidden = false;
-    form.elements.password.select();
-  } finally { submit.disabled = false; }
-};
+let savingCampus = Promise.resolve();
+function saveCampus(id) {
+  state.savedCampus = id;
+  if (!state.user) {
+    try { localStorage.setItem(campusKey, id); } catch { /* Только текущая вкладка. */ }
+    return;
+  }
+  savingCampus = savingCampus.then(() => api('preferences/campus', 'PUT', { campus: id })).catch(() => {
+    $('error').textContent = 'Не удалось сохранить выбор корпуса. Проверьте подключение.';
+    $('error').hidden = false;
+  });
+}
 
 function segments(container, options, selected, pick) {
   container.replaceChildren(...options.map(([value, name]) => {
@@ -145,7 +140,7 @@ function renderCampusMenu() {
     btn.setAttribute('role', 'menuitemradio');
     btn.textContent = campus.label;
     btn.onclick = () => {
-      localStorage.setItem(campusKey, campus.id);
+      saveCampus(campus.id);
       selectCampus(campus);
       campusButton.focus();
     };
@@ -169,13 +164,20 @@ function selectCampus(campus) {
     return;
   }
   if (state.campus !== campus.id) {
+    const first = !state.campus;
     state.campus = campus.id;
     state.focus = null;
     ++forecastVersion;
     $('forecastDialog').close();
-    $('forecastSide').hidden = true;
-    $('places').removeAttribute('data-ids');
-    $('places').textContent = 'Загружаем точки питания…';
+    // Карточки прошлого корпуса стоят на месте, пока не придут новые: страница не схлопывается.
+    // График прошлого корпуса не показываем даже на время загрузки, но его место сохраняем.
+    $('forecast').classList.add('switching');
+    $('places').inert = true;
+    $('places').setAttribute('aria-busy', 'true');
+    if (first || !$('places').childElementCount) {
+      $('places').removeAttribute('data-ids');
+      $('places').textContent = 'Загружаем точки питания…';
+    }
   }
   showFoodSection();
 }
@@ -186,7 +188,7 @@ function restoreCampus() {
   if (url.hash === '#order' && url.searchParams.has('orders')) {
     const requested = url.searchParams.get('orders');
     const target = state.campuses.find(c => c.order_enabled && c.id === requested)
-      || state.campuses.find(c => c.order_enabled && c.id === localStorage.getItem(campusKey))
+      || state.campuses.find(c => c.order_enabled && c.id === state.savedCampus)
       || state.campuses.find(c => c.order_enabled);
     url.searchParams.delete('orders');
     history.replaceState(history.state, '', url);
@@ -195,9 +197,9 @@ function restoreCampus() {
       return selectCampus(target);
     }
   }
-  const saved = localStorage.getItem(campusKey);
+  const saved = state.savedCampus;
   const campus = state.campuses.find(c => c.id === saved);
-  if (saved && !campus) localStorage.removeItem(campusKey);
+  if (saved && !campus) state.savedCampus = null;
   selectCampus(campus);
 }
 
@@ -209,18 +211,26 @@ function showFoodSection() {
   if (!state.campus) return;
   const campus = state.campuses.find(item => item.id === state.campus);
   const { enabled, ordering, redirect } = foodAccess(campus, location.hash);
-  $('foodSections').hidden = $('orderPanel').hidden = !enabled;
+  showTabs(enabled);
+  $('orderPanel').hidden = !enabled;
   if (redirect) history.replaceState(history.state, '', '#occupancy');
   $('occupancyTab').setAttribute('aria-current', ordering ? 'false' : 'location');
   $('orderTab').setAttribute('aria-current', ordering ? 'location' : 'false');
+  const pages = $('foodPages');
+  const before = pages.offsetHeight;
   $('occupancyPanel').inert = ordering;
   $('orderPanel').inert = !ordering;
+  followHeight(pages, before);
   if (!ordering) {
     state.openHistory = false;
-    releaseOrder();
-    if (!enabled) $('orderPanel').replaceChildren();
+    if (!enabled) {
+      releaseOrder();
+      $('orderPanel').replaceChildren();
+    }
     refresh();
     if (isWide.matches && state.focus) loadForecast();
+    // «Заказ еды» готовится заранее и не закрывается при уходе: вкладка открывается сразу.
+    if (enabled) setTimeout(prepareOrder, 300);
     return;
   }
 
@@ -230,10 +240,54 @@ function showFoodSection() {
   prepareOrder();
 }
 
-let orderKey, disposeOrder;
+// «Загруженность / Заказ еды» есть только в корпусах с заказом. При смене корпуса полоса вкладок
+// плавно сворачивается или разворачивается: страница под ней не прыгает на 56px.
+let tabsMotion, tabsDrawn = false;
+function showTabs(show) {
+  const tabs = $('foodSections');
+  const first = !tabsDrawn;
+  tabsDrawn = true;
+  const shown = !tabs.hidden && !tabs.inert;
+  if (show === shown) return;
+  tabsMotion?.cancel();
+  tabsMotion = null;
+  tabs.hidden = false;
+  tabs.inert = false;
+  // Первый показ и скрытая страница - без анимации.
+  if (first || !tabs.getClientRects().length || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    tabs.hidden = !show;
+    return;
+  }
+  const style = getComputedStyle(tabs);
+  const open = { height: style.height, marginTop: style.marginTop, paddingTop: style.paddingTop,
+    paddingBottom: style.paddingBottom, opacity: 1, overflow: 'hidden' };
+  const closed = { height: '0px', marginTop: '0px', paddingTop: '0px', paddingBottom: '0px', opacity: 0, overflow: 'hidden' };
+  tabs.inert = !show;
+  const motion = tabsMotion = tabs.animate(show ? [closed, open] : [open, closed],
+    { duration: 240, easing: 'cubic-bezier(.22,.7,.25,1)' });
+  motion.onfinish = () => {
+    if (tabsMotion !== motion) return;
+    tabsMotion = null;
+    tabs.inert = false;
+    tabs.hidden = !show;
+  };
+}
+
+// Высота страницы меняется вместе со сдвигом вкладок, а не скачком в начале.
+function followHeight(element, before) {
+  const after = element.offsetHeight;
+  if (!before || before === after || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  element.animate([{ height: before + 'px' }, { height: after + 'px' }],
+    { duration: 240, easing: 'cubic-bezier(.22,.7,.25,1)' });
+}
+
+// Прежний экран заказа остаётся, пока новый (другой корпус или вход сотрудника) не готов показаться.
+let orderKey, disposeOrder, swapTimer, retired = [];
 function releaseOrder() {
   orderKey = null;
-  disposeOrder?.();
+  clearTimeout(swapTimer);
+  for (const dispose of [...retired, disposeOrder]) dispose?.();
+  retired = [];
   disposeOrder = null;
 }
 
@@ -241,21 +295,52 @@ async function prepareOrder() {
   const campus = state.campuses.find(item => item.id === state.campus);
   if (!foodAccess(campus, location.hash).enabled) return;
   const staff = state.user?.role === 'staff';
-  const key = [campus.id, staff, state.testTools, state.account, state.token].join(':');
+  const key = [campus.id, staff, state.testTools, state.account, state.sessionReady].join(':');
   if (orderKey === key) return;
-  releaseOrder();
   orderKey = key;
+  clearTimeout(swapTimer);
+  if (disposeOrder) retired.push(disposeOrder);
+  disposeOrder = null;
+  const panel = $('orderPanel');
   const host = document.createElement('div');
-  $('orderPanel').replaceChildren(host);
-  host.innerHTML = '<p class="hint block">Загружаем заказы…</p>';
+  const swap = () => {
+    clearTimeout(swapTimer);
+    if (orderKey !== key || !host.isConnected || !host.hidden) return;
+    for (const dispose of retired) dispose();
+    retired = [];
+    for (const child of [...panel.children]) if (child !== host) child.remove();
+    const before = $('foodPages').offsetHeight;
+    host.hidden = false;
+    if (!panel.inert) followHeight($('foodPages'), before);
+  };
+  host.hidden = true;
+  panel.append(host);
+  if (panel.childElementCount === 1) {
+    host.innerHTML = '<p class="hint block">Загружаем заказы…</p>';
+    swap();
+  }
   // Не читаем корзину и сохранённые коды до подтверждения текущей сессии.
-  if (!staff && !state.account) return;
+  if (!staff && !state.account) {
+    if (state.sessionReady && state.loginRequired) {
+      host.innerHTML = `<section class="signinOrder">
+        <h2>Войдите, чтобы заказать еду</h2>
+        <p>Корзина и заказы будут доступны на всех ваших устройствах.</p>
+        <button type="button" class="btn primary">Войти</button>
+        <button type="button" class="link">Зарегистрироваться</button>
+      </section>`;
+      host.querySelector('.primary').onclick = () => accountUI.open();
+      host.querySelector('.link').onclick = () => accountUI.open('register');
+    }
+    return swap();
+  }
   try {
-    const { renderOrder } = await import('./food-order.js?v=9');
+    const { renderOrder } = await import('./food-order.js?v=15');
     if (key === orderKey && host.isConnected) {
-      disposeOrder = renderOrder(host, { campus, staff, escapeText, token: state.token,
-        testTools: state.testTools, account: state.account, openHistory: state.openHistory });
+      host.replaceChildren();
+      disposeOrder = renderOrder(host, { campus, staff, escapeText,
+        testTools: state.testTools, account: state.account, openHistory: state.openHistory, onReady: swap });
       state.openHistory = false;
+      swapTimer = setTimeout(swap, 1500);
     }
   } catch (error) {
     if (key !== orderKey || !host.isConnected) return;
@@ -263,6 +348,7 @@ async function prepareOrder() {
     orderKey = null;
     host.innerHTML = '<p class="notice">Не удалось загрузить заказы. <button class="link">Повторить</button></p>';
     host.querySelector('button').onclick = prepareOrder;
+    swap();
   }
 }
 
@@ -290,7 +376,6 @@ function initFoodPaging() {
   });
 
   function reset() {
-    if (gesture?.page === 0 && location.hash !== '#order') releaseOrder();
     gesture = null;
     content.classList.remove('swiping');
     content.style.removeProperty('--position');
@@ -299,7 +384,7 @@ function initFoodPaging() {
     reset();
     suppressClick = false;
     if (tabs.hidden) return;
-    if (!event.isPrimary || event.button !== 0 || event.target.closest('input, textarea, select, .order-options, .order-select, dialog, [contenteditable]')) return;
+    if (!event.isPrimary || event.button !== 0 || event.target.closest('.fm-groups, input, textarea, select, dialog, [contenteditable]')) return;
     gesture = {
       id: event.pointerId, x: event.clientX, y: event.clientY,
       page: Number($('occupancyPanel').inert), slider: tabs.contains(event.target),
@@ -345,7 +430,7 @@ function initFoodPaging() {
   // Тачпад присылает серию событий с инерцией. Переключаемся один раз за жест.
   let distance = 0, lastWheel = 0;
   content.addEventListener('wheel', event => {
-    if (tabs.hidden) return;
+    if (tabs.hidden || event.target.closest('.fm-groups')) return;
     if (event.ctrlKey || Math.abs(event.deltaX) <= Math.abs(event.deltaY) * 1.5) return;
     if (event.cancelable) event.preventDefault();
     if (event.timeStamp - lastWheel > 180) distance = 0;
@@ -392,19 +477,35 @@ document.addEventListener('keydown', event => {
   }
 });
 
-function sourceName(c) {
-  if (c.stream_active) return c.source === 'live_simulator' ? 'Симулятор' : 'Камера';
-  if (c.source === 'manual_test') return 'Ручной ввод';
-  if (c.source.startsWith('media_')) return 'Фото или видео';
-  if (c.source.startsWith('live_')) return 'Поток остановлен';
+function sourceName(source = '', active = false) {
+  if (source === 'live_simulator') return active ? 'Симулятор' : 'Симулятор остановлен';
+  if (source.startsWith('live_device')) return active ? 'Камера устройства' : 'Камера устройства выключена';
+  if (source.startsWith('live_')) return active ? 'Камера' : 'Камера остановлена';
+  if (source === 'manual_test') return 'Ручной ввод';
+  if (source.startsWith('media_')) return 'Фото или видео';
   return '';
 }
 
-// Название в базе связывает зал с предзаказом. Этаж выделяем только при показе.
+// Камера очереди даёт отдельный замер даже без свежих данных о местах.
+function queueLabel(c) {
+  if (c.queue == null) return '';
+  return c.queue === 0 ? 'Без очереди' : `Очередь ~${c.queue} ${plural(c.queue, 'человек', 'человека', 'человек')}`;
+}
+
+function placeNow(c) {
+  if (c.stale) return `Последний замер в ${clock(c.updated_at)}: занято ${c.occupied} из ${c.capacity}`;
+  return `Занято ${c.occupied} из ${c.capacity} / ${pct(c.occupancy_pct)}`;
+}
+
+// Название в базе связывает зал с предзаказом. Этаж выделяем только при показе: «Юник (1 этаж)».
 function placeLabel({ name, location_hint: hint }) {
   const { name: place, floor } = splitPlace(name);
   hint = foodText(hint);
-  if (!floor) return { title: escapeText(place), hint };
+  if (!floor) {
+    // «Столовая (корпус Б)»: корпус серым, как этаж у Юника.
+    const [, short, building] = place.match(/^(.+?)\s*\((корпус [^()]+)\)$/i) || [];
+    return { title: building ? `${escapeText(short)} <span class="placeFloor">(${escapeText(building)})</span>` : escapeText(place), hint };
+  }
   const title = `${escapeText(place)} <span class="placeFloor">(${floor} этаж)</span>`;
   hint = hint.replace(`Холл ${floor} этажа, `, 'Холл ').replace(`Этаж ${floor}, `, '');
   return { title, hint: hint.charAt(0).toUpperCase() + hint.slice(1) };
@@ -412,19 +513,21 @@ function placeLabel({ name, location_hint: hint }) {
 
 function placeContent(c) {
   const { title, hint } = placeLabel(c);
+  const queue = queueLabel(c);
   return `
     <span class="placeHead">
       <span class="placeText">
         <strong>${title}</strong>
         <small>${escapeText(hint)}</small>
       </span>
-      <span class="badge">${escapeText(c.status_label)}</span>
+      <span class="badge">${c.stale ? 'Нет данных' : escapeText(c.status_label)}</span>
     </span>
-    <span class="track"><i style="width:${c.occupancy_pct}%"></i></span>
+    <span class="track"><i style="width:${c.stale ? 0 : c.occupancy_pct}%"></i></span>
     <span class="placeFoot">
-      <span>Занято ${c.occupied} из ${c.capacity} / ${pct(c.occupancy_pct)}</span>
+      <span class="placeNow">${placeNow(c)}</span>
       <span class="forecastLink">Когда людно ${icon('next')}</span>
-    </span>`;
+    </span>
+    ${queue ? `<small class="placeFresh">${queue}</small>` : ''}`;
 }
 
 // Оставляем кнопки на месте при опросе сервера, чтобы не терять фокус с клавиатуры.
@@ -445,25 +548,30 @@ function renderPlaces() {
   }
   const previous = state.focus;
   if (!list.some(c => c.id === state.focus)) state.focus = list[0]?.id;
+  grid.inert = false;
+  grid.removeAttribute('aria-busy');
   list.forEach((place, i) => {
     const btn = grid.children[i];
-    btn.className = 'place ' + place.status;
+    btn.className = 'place ' + (place.stale ? 'stale' : place.status);
     btn.setAttribute('aria-current', state.focus === place.id);
     const markup = placeContent(place);
     if (btn.contentKey !== markup) {
-      btn.innerHTML = markup;
+      morph(btn, markup);   // полоса загрузки плавно меняет длину, а не рисуется заново
       btn.contentKey = markup;
     }
   });
   $('forecastSide').hidden = !list.length;
   const selected = list.find(c => c.id === state.focus);
-  if (selected) $('freeSeats').textContent = 'Свободных мест сейчас - ' + selected.free;
+  if (selected) {
+    const seats = selected.stale ? 'Нет свежих данных о зале' :
+      `Свободно ${selected.free} ${plural(selected.free, 'место', 'места', 'мест')}`;
+    $('freeSeats').textContent = [seats, queueLabel(selected)].filter(Boolean).join(' / ');
+  }
   if (state.focus && previous !== state.focus && isWide.matches) loadForecast();
 }
 
 let refreshVersion = 0;
 async function refresh() {
-  updateForecastDay();
   // Оператору нужны все точки в его отдельной панели.
   const staff = $('operator').open;
   if (!staff && (!state.campus || $('occupancyPanel').inert)) return;
@@ -471,7 +579,7 @@ async function refresh() {
   try {
     const places = await api(staff ? 'canteens' : 'canteens?campus_id=' + encodeURIComponent(state.campus));
     if (version !== refreshVersion) return;
-    // Внутри корпуса порядок точек выдачи задаёт сервер, включая этажи «Юника».
+    // Внутри корпуса порядок точек задаёт сервер: Юник 1 и -1 этаж, затем остальные, как в меню заказа.
     state.places = places.sort((a,b) => rank(a.campus_id) - rank(b.campus_id));
     renderPlaces();
     if ($('operator').open) renderStaff();
@@ -507,36 +615,57 @@ async function loadForecast() {
   const point = state.places.find(c => c.id === state.focus);
   if (!point) return;
   const version = ++forecastVersion;
-  $('placeName').innerHTML = placeLabel(point).title;
   const body = $('stats');
-  body.innerHTML = '<p>Загружаем статистику…</p>';
+  // Пока грузится другой день, прежний график остаётся на месте: страница не сжимается и не прыгает.
+  if (!body.childElementCount) body.innerHTML = '<p>Загружаем статистику…</p>';
+  body.setAttribute('aria-busy', 'true');
   try {
     const data = await api(`canteens/${point.id}/forecast?day_of_week=${state.day}`);
     if (version !== forecastVersion) return;
+    $('placeName').innerHTML = placeLabel(point).title;
+    $('forecast').classList.remove('switching');
     if (!data.has_enough_data) {
-      body.innerHTML = `<p class="empty">${icon('chart')}${escapeText(data.message)}</p>`;
+      morph(body, `<p class="empty">${icon('chart')}${escapeText(data.message)}</p>`);
       return;
     }
-    const bars = data.hours.map(h => `
-      <div class="column ${h.is_peak ? 'peak' : h.is_quiet_recommended ? 'quiet' : ''}"
+    const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Europe/Moscow' }));
+    const today = (now.getDay() + 6) % 7 === data.day_of_week;
+    const minuteNow = now.getHours() * 60 + now.getMinutes();
+    const fine = data.slot_minutes < 60;
+    const bars = data.hours.map(h => {
+      const start = h.hour * 60 + h.minute;
+      const current = today && minuteNow >= start && minuteNow < start + data.slot_minutes;
+      const marked = h.is_peak || h.is_quiet_recommended || !fine;
+      return `
+      <div class="column ${h.is_peak ? 'peak' : h.is_quiet_recommended ? 'quiet' : ''}${current ? ' now' : ''}"
           title="${h.label} / ${pct(h.avg_pct)} / замеров ${h.samples}">
-        <span>${Math.round(h.avg_pct)}%</span>
-        <i style="height:${h.avg_pct * .86}%"></i><small>${h.hour}</small>
-      </div>`).join('');
-    body.innerHTML = `
-      <div class="chart" role="img" aria-label="${escapeText(data.day_name)}. ${data.hours.map(h => h.label + ' - ' + pct(h.avg_pct)).join(', ')}">${bars}</div>
-      <p>Средняя загрузка по часам.</p>`;
+        ${marked ? `<span>${Math.round(h.avg_pct)}%</span>` : ''}
+        <i style="height:${h.avg_pct * .86}%"></i>${!fine || h.minute === 0 ? `<small>${h.hour}</small>` : ''}
+      </div>`;
+    }).join('');
+    // Столбики остаются теми же элементами и плавно меняют высоту при выборе другого дня.
+    morph(body, `
+      <div class="chart${fine ? ' fine' : ''}" role="img" aria-label="${escapeText(data.day_name)}. ${data.hours.map(h => h.label + ' - ' + pct(h.avg_pct)).join(', ')}">${bars}</div>
+      <p>${data.demo_data ? 'Пример средней загрузки' : 'Средняя загрузка'} ${fine ? `за каждые ${data.slot_minutes} минут` : 'по часам'}.</p>`);
   } catch (error) {
-    if (version === forecastVersion) body.textContent = error.message;
+    if (version === forecastVersion) {
+      $('forecast').classList.remove('switching');
+      body.textContent = error.message;
+    }
+  } finally {
+    if (version === forecastVersion) body.removeAttribute('aria-busy');
   }
 }
 const selectClockCampus = operatorClock(api);
-
+// Точка питания и скорость часов - тот же список, что у выбора корпуса и времени выдачи: ровная рамка,
+// подсветка только под курсором и при открытом списке.
+orderSelect($('point'));
+orderSelect($('orderSpeed'));
 function openStaff() {
   $('accountDialog').close();
   $('staffMessage').hidden = true;
-  $('operator').showModal();
   renderStaff(state.focus);
+  $('operator').showModal();
   refresh();
 }
 function renderStaff(selected = Number($('point').value)) {
@@ -554,12 +683,48 @@ function renderStaff(selected = Number($('point').value)) {
   const campus = state.campuses.find(item => item.id === c?.campus_id && item.order_enabled);
   selectClockCampus(state.operatorClock ? campus : null);
   if (!c) return;
-  $('current').textContent = [`Занято ${c.occupied} из ${c.capacity}`, sourceName(c)].filter(Boolean).join(' / ');
+  const counting = c.streams || [];
+  const hall = [`Зал: занято ${c.occupied} из ${c.capacity}`, sourceName(c.source, counting.includes('hall')),
+    c.stale ? 'данные устарели' : ago(c.age_sec)];
+  const queue = c.queue === null || c.queue === undefined ? 'Очередь: нет свежих данных'
+    : `Очередь: ${c.queue} ${plural(c.queue, 'человек', 'человека', 'человек')} / ${ago(c.queue_age_sec)}`;
+  $('current').textContent = hall.filter(Boolean).join(' / ') + '. ' + queue + '.';
+  const problem = c.stream_message;
+  $('streamState').textContent = problem || '';
+  $('streamState').hidden = !problem;
   $('occupied').placeholder = c.occupied;
+  $('occupied').max = c.capacity;   // больше мест, чем в зале, занять нельзя: браузер подскажет сразу
+  $('queueLen').placeholder = c.queue ?? 0;
   $('capacity').placeholder = c.capacity;
   $('stopStream').hidden = !c.stream_active;
   $('simulate').disabled = c.stream_active;
 }
+state.target = 'hall';
+for (const button of $('countTarget').querySelectorAll('button')) {
+  button.onclick = () => {
+    state.target = button.dataset.target;
+    for (const other of $('countTarget').querySelectorAll('button'))
+      other.setAttribute('aria-pressed', other === button);
+  };
+}
+$('deviceCamera').onclick = async () => {
+  const id = Number($('point').value);
+  const place = state.places.find(c => c.id === id);
+  if (!place) return;
+  $('deviceCamera').disabled = true;
+  try {
+    const { openCameraTest } = await import('./camera-test.js?v=4');
+    openCameraTest({
+      canteenId: id, name: foodText(place.name), target: state.target,
+      onClose: () => { refresh(); },
+    });
+  } catch (error) {
+    report('Не удалось открыть камеру. Обновите страницу.', true);
+    console.error(error);
+  } finally {
+    $('deviceCamera').disabled = false;
+  }
+};
 $('point').onchange = () => {
   $('staffMessage').hidden = true;
   for (const form of $('operator').querySelectorAll('form:not(#clockForm)')) form.reset();
@@ -573,8 +738,10 @@ function report(text, error = false) {
 async function update(action, payload, message, method = 'POST') {
   const id = Number($('point').value);
   if (!id) return;
-  const inputs = $('operator').querySelectorAll('button:not(.close, #clockForm button), select, input:not(#orderTime)');
+  const inputs = $('operator').querySelectorAll('button:not(.close, #clockForm button), select:not(#clockForm select), input:not(#clockForm input)');
   inputs.forEach(item => item.disabled = true);
+  // Поля заблокированы на время запроса, но не бледнеют: окно не мигает при каждом «Записать».
+  $('operator').classList.add('busy');
   report('Обрабатываем запрос…');
   try {
     const result = await api(`canteens/${id}/${action}`, method, payload);
@@ -583,12 +750,13 @@ async function update(action, payload, message, method = 'POST') {
     if (isWide.matches && id === state.focus) loadForecast();
   } catch (error) {
     report(error.message, true);
-    if (!state.token) {
+    if (state.user?.role !== 'staff') {
       $('operator').close();
-      profile();
+      accountUI.open();
     }
   } finally {
     inputs.forEach(item => item.disabled = false);
+    $('operator').classList.remove('busy');
     renderStaff();
   }
 }
@@ -596,8 +764,13 @@ $('simulate').onclick = () => update('stream/start', {mode:'simulator'}, 'Сим
 $('stopStream').onclick = () => update('stream/stop', null, 'Поток остановлен.');
 $('stream').onsubmit = event => {
   event.preventDefault();
-  update('stream/start', {mode:'camera', camera_source:$('cameraSrc').value}, 'Камера подключена.');
+  const target = state.target;
+  update('stream/start', {mode:'camera', camera_source:$('cameraSrc').value, target},
+    r => `Камера подключена: ${target === 'queue' ? 'считает очередь' : 'считает зал'}. Первое число появится через пару секунд.`);
 };
+const counted = r => r.target === 'queue'
+  ? `В очереди - ${r.queue ?? r.raw_detected_people}.`
+  : `Занято ${r.clamped_occupied} из ${r.capacity}. Свободно ${r.free}.`;
 $('upload').onsubmit = event => {
   event.preventDefault();
   const file = $('media').files[0];
@@ -605,41 +778,42 @@ $('upload').onsubmit = event => {
   if (file.size > 25 * 1024 * 1024) return report('Выберите файл до 25 МБ.', true);
   const data = new FormData();
   data.append('file', file);
-  update('count/media', data, r => `Обработано кадров - ${r.frames_processed}. Людей - ${r.raw_detected_people}. Занято ${r.clamped_occupied} из ${r.capacity}.`);
+  update('count/media?target=' + state.target, data, r =>
+    `Обработано кадров - ${r.frames_processed}. Людей в кадре - ${r.raw_detected_people}. ${counted(r)}`);
 };
 $('manual').onsubmit = event => {
   event.preventDefault();
-  update('count/manual', {detected_people:$('occupied').valueAsNumber, source:'manual_test'},
-    r => `Занято ${r.clamped_occupied} из ${r.capacity}. Свободно ${r.free}.`);
+  update('count/manual', {detected_people:$('occupied').valueAsNumber, source:'manual_test'}, counted);
+};
+$('queueForm').onsubmit = event => {
+  event.preventDefault();
+  update('count/manual', {detected_people:$('queueLen').valueAsNumber, source:'manual_test', target:'queue'}, counted);
 };
 $('seats').onsubmit = event => {
   event.preventDefault();
   update('capacity', {capacity:$('capacity').valueAsNumber}, r => `Вместимость изменена. Всего мест - ${r.capacity}.`, 'PATCH');
 };
 
-function renderDays() {
-  segments($('days'), days.map((d,i) => [i,d]), state.day, day => {
-    state.day = day;
-    state.followToday = day === weekday(clock.now());
-    loadForecast();
-  });
-}
-
-function updateForecastDay() {
-  const today = weekday(clock.now());
-  if (!state.followToday || state.day === today) return;
-  state.day = today;
-  renderDays();
-  if (isWide.matches || $('forecastDialog').open) loadForecast();
-}
-
 async function initFood() {
   initFoodPaging();
   window.addEventListener('hashchange', showFoodSection);
-  renderDays();
+  segments($('days'), days.map((d,i) => [i,d]), state.day, day => {
+    state.day = day;
+    loadForecast();
+  });
   async function loadCampuses() {
     try {
       const campuses = await api('campuses');
+      if (state.user) {
+        const saved = await api('preferences/campus');
+        state.savedCampus = saved.campus;
+      } else {
+        try { state.savedCampus = localStorage.getItem(campusKey); } catch { /* Первый вход. */ }
+      }
+      if (!state.savedCampus && (state.user || location.hash === '#order')) {
+        const first = campuses.find(c => c.order_enabled);
+        if (first) saveCampus(first.id);
+      }
       if (!campuses.length) throw new Error('Нет доступных корпусов');
       state.campuses = campuses.map(campus => ({
         ...campus,
@@ -661,7 +835,7 @@ async function initFood() {
     cameraButton.disabled = true;
     cameraError.hidden = true;
     try {
-      const { openCameraTest } = await import('./camera-test.js?v=3');
+      const { openCameraTest } = await import('./camera-test.js?v=4');
       openCameraTest();
     } catch (error) {
       if (cameraError.id === 'error') cameraError.textContent = 'Не удалось загрузить тест камеры. Обновите страницу.';
@@ -676,18 +850,20 @@ async function initFood() {
     clearTimeout(cameraRetry);
     try {
       const health = await api('health');
-      clock.sync(health);
-      updateForecastDay();
-      state.account = health.order_guest;
+      applySession(health);
       state.testTools = health.test_tools_enabled === true;
       state.operatorClock = health.operator_clock_enabled === true;
       $('simulate').hidden = !state.testTools;
+      // Без OpenCV сервер не читает видео и камеры: не предлагаем то, что не сработает.
+      $('serverCamera').hidden = health.video_enabled === false;
+      $('media').accept = health.video_enabled === false ? '.jpg,.jpeg,.png,.webp' : '.jpg,.jpeg,.png,.webp,.mp4,.avi,.mov,.mkv';
       if (currentlyOrdering()) {
         $('error').hidden = true;
         prepareOrder();
       }
       cameraButton.hidden = !health.camera_test_enabled;
       if (cameraButton.hidden) cameraError.hidden = true;
+      if (!state.campuses.length) await loadCampuses();
     } catch {
       if (location.hash === '#order' && !state.account) {
         $('error').textContent = 'Не удалось загрузить профиль. Повторяем подключение…';
@@ -696,8 +872,7 @@ async function initFood() {
       cameraRetry = setTimeout(connectCamera, 5000);
     }
   }
-  connectCamera();
-  await loadCampuses();
+  await connectCamera();
   setInterval(() => { if (!document.hidden) refresh(); }, 3000);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
@@ -705,18 +880,8 @@ async function initFood() {
       refresh();
     }
   });
-  window.addEventListener('pageshow', event => {
-    if (event.persisted && state.campuses.length) restoreCampus();
-  });
 }
 
-async function restoreSession() {
-  const token = localStorage.getItem(tokenKey);
-  const user = token ? await api('auth/me').catch(() => null) : null;
-  if (localStorage.getItem(tokenKey) === token) setSession(user ? { token, user } : null);
-}
-restoreSession();
-window.addEventListener('pageshow', event => { if (event.persisted) restoreSession(); });
 // Плитка «Питание» на странице сервисов показывает активный заказ, как в исходной версии.
 const badgeStates = {
   awaiting_payment: 'Ждёт оплаты', paid: 'Принят', awaiting_decision: 'Нужен ответ',
@@ -727,24 +892,15 @@ async function showFoodBadge() {
   try {
     if (document.hidden) return;
     const [health, campuses] = await Promise.all([api('health'), api('campuses')]);
-    if (!health.order_guest) return;
+    applySession(health);
+    if (!state.account || state.user?.role === 'staff') return;
     const active = [];
     for (const campus of campuses.filter(c => c.order_enabled)) {
-      // Студента определяет cookie гостя, как и в разделе заказа.
-      const response = await fetch(`/api/preorder/${encodeURIComponent(campus.id)}/api/v1/orders`, { cache: 'no-store' });
-      if (response.ok) {
-        const { orders } = await response.json();
-        for (const o of orders) {
-          if (o.active && badgeStates[o.status]) active.push({ ...o, campus: campus.id });
-        }
-      }
+      const response = await fetch(`/api/preorder/${encodeURIComponent(campus.id)}/api/v1/orders`, { cache: 'no-store', headers: { 'X-Expected-Account': state.account } });
+      if (response.ok) active.push(...(await response.json()).orders.filter(o => o.active && badgeStates[o.status]));
     }
     let badge = tile.querySelector('.foodBadge');
-    if (!active.length) {
-      tile.href = '/services/food';
-      badge?.remove();
-      return;
-    }
+    if (!active.length) return badge?.remove();
     if (!badge) {
       badge = document.createElement('span');
       badge.className = 'foodBadge';
@@ -754,7 +910,7 @@ async function showFoodBadge() {
     badge.classList.toggle('ready', active.some(o => o.status === 'ready'));
     badge.classList.toggle('ask', active.some(o => o.status === 'awaiting_decision'));
     badge.textContent = active.length > 1 ? 'Активных заказов: ' + active.length : `№ ${first.number} / ${badgeStates[first.status]}`;
-    tile.href = '/services/food?orders=' + encodeURIComponent(first.campus) + '#order';
+    tile.href = '/services/food#order';
   } catch { /* Без бейджа плитка работает как обычно. */ }
   finally { setTimeout(showFoodBadge, 15000); }
 }

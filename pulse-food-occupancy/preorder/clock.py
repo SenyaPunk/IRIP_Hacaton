@@ -38,13 +38,13 @@ class Clock:
         # Настройка оператора живёт в экземпляре корпуса и не переживает перезапуск.
         self._temporary: DemoState | None = None
 
-    def set_temporary(self, value: wall_time | None) -> None:
+    def set_temporary(self, value: wall_time | None, speed: float = 1) -> None:
         if value is None:
             self._temporary = None
             return
         real = self._real_now()
         start = datetime.combine(real.astimezone(MSK).date(), value, tzinfo=MSK)
-        self._temporary = (real, start, 1)
+        self._temporary = (real, start, speed)
 
     def temporary_until(self) -> datetime | None:
         state = self._temporary

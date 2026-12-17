@@ -94,3 +94,5 @@
 .ot-push { margin-top: 4px; padding: 12px; border-radius: 8px; background: var(--raised); color: var(--gray); font-size: 13px; line-height: 19px; text-align: left }
 .ot-push .btn { margin-top: 10px }
 .ot-push-on { color: var(--green); text-align: center }
+/* Пока идёт оплата или отмена, кнопки заблокированы, но не бледнеют: экран не мигает. */
+.ot-busy :is(button, select):disabled { opacity: 1; cursor: progress }

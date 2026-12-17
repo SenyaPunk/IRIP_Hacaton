@@ -41,9 +41,6 @@ class Cafe:
     floor: int
     counter: str
     open: bool                      # открыто, принимает заказы и не стоит на паузе
-    max_cook_items: int
-    max_bags: int
-    items_per_bag: int
     point: str = ""                 # точка питания: у двух залов Юника она общая
 
 
@@ -57,7 +54,6 @@ class Offer:
     available: bool
     reason: str | None
     left: int | None
-    item_kind: str
 
 
 def load_student(db: Session, user_id: int) -> Student:
@@ -72,8 +68,8 @@ def load_cafes(db: Session, now: datetime) -> list[Cafe]:
     local = now.astimezone(MSK)
     rows = db.execute(
         text("""
-            SELECT c.id, c.floor, c.counter_label, c.accepting, c.paused_until, c.max_cook_items, c.max_bags,
-                   c.items_per_bag, coalesce(c.point_id, c.id) AS point_id, h.opens_at, h.closes_at
+            SELECT c.id, c.floor, c.counter_label, c.accepting, c.paused_until,
+                   coalesce(c.point_id, c.id) AS point_id, h.opens_at, h.closes_at
               FROM cafes c
               LEFT JOIN cafe_hours h ON h.cafe_id = c.id AND h.weekday = :weekday
              ORDER BY c.floor DESC, c.id
@@ -83,7 +79,7 @@ def load_cafes(db: Session, now: datetime) -> list[Cafe]:
     return [Cafe(r.id, r.floor, r.counter_label,
                  r.opens_at is not None and r.opens_at <= local.time() < r.closes_at and r.accepting
                  and (r.paused_until is None or r.paused_until <= now),
-                 r.max_cook_items, r.max_bags, r.items_per_bag, r.point_id) for r in rows]
+                 r.point_id) for r in rows]
 
 
 def load_offers(db: Session, now: datetime) -> dict[tuple[str, str], Offer]:
@@ -93,7 +89,7 @@ def load_offers(db: Session, now: datetime) -> dict[tuple[str, str], Offer]:
         view = offer_view(row)
         if view is not None:
             offers[(row.cafe_id, row.dish_id)] = Offer(row.name, view["price_rub"], view["allergens"], view["halal"],
-                                                       view["available"], view["reason"], view["left"], row.item_kind)
+                                                       view["available"], view["reason"], view["left"])
     return offers
 
 
@@ -143,24 +139,6 @@ def reason_text(db: Session, item: CartItem, problem: str, student: Student, caf
     return f"{name}: {problem[0].lower()}{problem[1:]}"
 
 
-def size_error(cafe: Cafe, items: list[CartItem], offers: dict) -> AppError | None:
-    """В одном заказе не больше max_cook_items порций блюд по заказу и max_bags пакетов; витрина в лимит не входит."""
-    cooked = sum(i.qty for i in items
-                 if (o := offers.get((cafe.id, i.dish_id))) is None or o.item_kind == "cook")
-    if cooked > cafe.max_cook_items:
-        return AppError("cart_too_big", f"В одном заказе - не больше {cafe.max_cook_items} блюд, которые готовят по заказу",
-                        extra={"cook_items": cooked, "max_cook_items": cafe.max_cook_items,
-                              "remove": cooked - cafe.max_cook_items})
-    bags = sum(i.qty for i in items)
-    bags = -(-bags // cafe.items_per_bag)
-    if bags > cafe.max_bags:
-        portions = cafe.max_bags * cafe.items_per_bag
-        return AppError("cart_too_big", f"В одном заказе - не больше {cafe.max_bags} пакетов",
-                        extra={"bags": bags, "max_bags": cafe.max_bags,
-                              "remove": sum(i.qty for i in items) - portions})
-    return None
-
-
 def point_cafes(db: Session, cafes: list[Cafe], point: str | None) -> list[Cafe]:
     """Кафе выбранной точки питания: корзина Панда-кафе не уходит в Юник, даже если блюдо называется так же."""
     if point is None:
@@ -193,17 +171,14 @@ def filter_cafes(db: Session, items: list[CartItem], student: Student, now: date
         raise AppError("cafe_closed", "Кафе на этаже 1 сейчас не принимает заказы" if student.floor1_only
                        else "Сейчас кафе не принимают заказы")
     offers = load_offers(db, now)
-    sized = [c for c in open_cafes if size_error(c, items, offers) is None]
-    if not sized:
-        raise size_error(open_cafes[0], items, offers)               # «сразу 422 cart_too_big»: корзина пишет, сколько убрать
-    problems = {c.id: [(item, item_problem(item, c, offers, exclude)) for item in items] for c in sized}
-    fitting = [c for c in sized if all(problem is None for _, problem in problems[c.id])]
+    problems = {c.id: [(item, item_problem(item, c, offers, exclude)) for item in items] for c in open_cafes}
+    fitting = [c for c in open_cafes if all(problem is None for _, problem in problems[c.id])]
     if fitting:
         return fitting, []
     # самое подходящее кафе — где меньше мешающих позиций, а при равенстве — где они хотя бы есть в меню:
     # «Плов: много людей у кассы» полезнее, чем «Плов есть только на этаже −1»
-    closest = min(sized, key=lambda c: (sum(problem is not None for _, problem in problems[c.id]),
-                                        sum(problem == "absent" for _, problem in problems[c.id])))
+    closest = min(open_cafes, key=lambda c: (sum(problem is not None for _, problem in problems[c.id]),
+                                             sum(problem == "absent" for _, problem in problems[c.id])))
     return [], [{"item": item.dish_id, "reason": reason_text(db, item, problem, student, cafes, offers)}
                 for item, problem in problems[closest.id] if problem is not None]
 
