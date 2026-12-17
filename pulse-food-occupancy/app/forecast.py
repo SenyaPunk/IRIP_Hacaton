@@ -122,17 +122,21 @@ def build_forecast(
 
     # Ближайшее «тихое» окно: сегодня — среди оставшихся отрезков, в другой день — среди дневных 10:00–17:59.
     now = now_local()
-    if day_of_week == now.weekday():
+    today = day_of_week == now.weekday()
+    if today:
         current = now.hour * 60 + now.minute
-        upcoming = [p for p in points if p.hour * 60 + p.minute + slot > current]
-        candidates = upcoming if upcoming else points
+        # На графике сохраняем весь день, но советуем только ещё доступное время начала.
+        candidates = [p for p in points if p.hour * 60 + p.minute >= current]
     else:
         daytime = [p for p in points if 10 <= p.hour <= 17]
         candidates = daytime if daytime else points
 
-    free_candidates = [p for p in candidates if p.avg_pct < config.MODERATE_THRESHOLD_PCT and not p.is_peak]
-    quiet_point = free_candidates[0] if free_candidates else min(candidates, key=lambda p: p.avg_pct)
-    quiet_point.is_quiet_recommended = True
+    candidates = [p for p in candidates if not p.is_peak]
+    quiet_point = next((p for p in candidates if p.avg_pct < config.MODERATE_THRESHOLD_PCT), None)
+    if quiet_point is None:
+        quiet_point = min(candidates, key=lambda p: p.avg_pct, default=None)
+    if quiet_point is not None:
+        quiet_point.is_quiet_recommended = True
 
     return ForecastOut(
         canteen_id=canteen["id"],
@@ -142,13 +146,13 @@ def build_forecast(
         has_enough_data=True,
         total_samples=total_samples,
         min_required_samples=config.MIN_FORECAST_SAMPLES,
-        message=None,
+        message="На сегодня тихих интервалов больше нет." if today and quiet_point is None else None,
         peak_hour=peak_point.hour,
         peak_label=peak_point.label,
         peak_pct=peak_point.avg_pct,
-        quiet_hour=quiet_point.hour,
-        quiet_label=quiet_point.label,
-        quiet_pct=quiet_point.avg_pct,
+        quiet_hour=quiet_point.hour if quiet_point else None,
+        quiet_label=quiet_point.label if quiet_point else None,
+        quiet_pct=quiet_point.avg_pct if quiet_point else None,
         slot_minutes=slot,
         days_observed=days,
         demo_data=demo,

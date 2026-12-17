@@ -575,6 +575,10 @@ async function refresh() {
   // Оператору нужны все точки в его отдельной панели.
   const staff = $('operator').open;
   if (!staff && (!state.campus || $('occupancyPanel').inert)) return;
+  // Пересчитываем видимый прогноз при смене минуты и после возвращения на вкладку.
+  const now = Date.now();
+  if ((isWide.matches || $('forecastDialog').open) && Math.floor(now / 60000) !== forecastMinute
+      && (state.day === weekday(now) || state.day === forecastToday)) loadForecast();
   const version = ++refreshVersion;
   try {
     const places = await api(staff ? 'canteens' : 'canteens?campus_id=' + encodeURIComponent(state.campus));
@@ -610,11 +614,16 @@ isWide.onchange = () => {
 };
 
 let forecastVersion = 0;
+let forecastMinute = -1;
+let forecastToday;
 async function loadForecast() {
   if ($('occupancyPanel').inert) return;
   const point = state.places.find(c => c.id === state.focus);
   if (!point) return;
   const version = ++forecastVersion;
+  const requestedAt = Date.now();
+  forecastMinute = Math.floor(requestedAt / 60000);
+  forecastToday = weekday(requestedAt);
   const body = $('stats');
   // Пока грузится другой день, прежний график остаётся на месте: страница не сжимается и не прыгает.
   if (!body.childElementCount) body.innerHTML = '<p>Загружаем статистику…</p>';
@@ -628,16 +637,18 @@ async function loadForecast() {
       morph(body, `<p class="empty">${icon('chart')}${escapeText(data.message)}</p>`);
       return;
     }
-    const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Europe/Moscow' }));
-    const today = (now.getDay() + 6) % 7 === data.day_of_week;
-    const minuteNow = now.getHours() * 60 + now.getMinutes();
+    const now = Date.now();
+    const today = weekday(now) === data.day_of_week;
+    const [hour, minute] = clock(now).split(':').map(Number);
+    const minuteNow = hour * 60 + minute;
     const fine = data.slot_minutes < 60;
     const bars = data.hours.map(h => {
       const start = h.hour * 60 + h.minute;
       const current = today && minuteNow >= start && minuteNow < start + data.slot_minutes;
-      const marked = h.is_peak || h.is_quiet_recommended || !fine;
+      const quiet = h.is_quiet_recommended && (!today || start >= minuteNow);
+      const marked = h.is_peak || quiet || !fine;
       return `
-      <div class="column ${h.is_peak ? 'peak' : h.is_quiet_recommended ? 'quiet' : ''}${current ? ' now' : ''}"
+      <div class="column ${h.is_peak ? 'peak' : quiet ? 'quiet' : ''}${current ? ' now' : ''}"
           title="${h.label} / ${pct(h.avg_pct)} / замеров ${h.samples}">
         ${marked ? `<span>${Math.round(h.avg_pct)}%</span>` : ''}
         <i style="height:${h.avg_pct * .86}%"></i>${!fine || h.minute === 0 ? `<small>${h.hour}</small>` : ''}
@@ -646,7 +657,7 @@ async function loadForecast() {
     // Столбики остаются теми же элементами и плавно меняют высоту при выборе другого дня.
     morph(body, `
       <div class="chart${fine ? ' fine' : ''}" role="img" aria-label="${escapeText(data.day_name)}. ${data.hours.map(h => h.label + ' - ' + pct(h.avg_pct)).join(', ')}">${bars}</div>
-      <p>${data.demo_data ? 'Пример средней загрузки' : 'Средняя загрузка'} ${fine ? `за каждые ${data.slot_minutes} минут` : 'по часам'}.</p>`);
+      <p>${data.demo_data ? 'Пример средней загрузки' : 'Средняя загрузка'} ${fine ? `за каждые ${data.slot_minutes} минут` : 'по часам'}.${data.message ? ' ' + escapeText(data.message) : ''}</p>`);
   } catch (error) {
     if (version === forecastVersion) {
       $('forecast').classList.remove('switching');
@@ -713,7 +724,7 @@ $('deviceCamera').onclick = async () => {
   if (!place) return;
   $('deviceCamera').disabled = true;
   try {
-    const { openCameraTest } = await import('./camera-test.js?v=4');
+    const { openCameraTest } = await import('./camera-test.js?v=5');
     openCameraTest({
       canteenId: id, name: foodText(place.name), target: state.target,
       onClose: () => { refresh(); },
@@ -835,7 +846,7 @@ async function initFood() {
     cameraButton.disabled = true;
     cameraError.hidden = true;
     try {
-      const { openCameraTest } = await import('./camera-test.js?v=4');
+      const { openCameraTest } = await import('./camera-test.js?v=5');
       openCameraTest();
     } catch (error) {
       if (cameraError.id === 'error') cameraError.textContent = 'Не удалось загрузить тест камеры. Обновите страницу.';

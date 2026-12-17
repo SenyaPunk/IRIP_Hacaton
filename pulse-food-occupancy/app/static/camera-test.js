@@ -1,6 +1,7 @@
 // Два режима. Проверка камеры - локально, ничего не записывает. Камера устройства оператора -
 // кадры уходят на сервер, сглаженное число записывается в выбранную точку питания.
 import { createLiveCountFilter, createLiveProfile } from './camera-count.js?v=2';
+import { sendCameraFrame } from './camera-frame.js';
 
 const LIVE_SAMPLE_INTERVAL_MS = 85;
 const RECORD_SAMPLE_INTERVAL_MS = 200;
@@ -255,20 +256,11 @@ async function analyze(source, signal, { mirror = false, original } = {}) {
     if (signal.aborted || !dialog.open) return;
     if (!jpeg || jpeg.size > 1_000_000) throw new Error('Не удалось подготовить кадр.');
 
-    const body = new FormData();
-    body.append('file', jpeg, 'frame.jpg');
     const timeout = setTimeout(() => {
       if (!signal.aborted) stop('Сервер не ответил. Попробуйте ещё раз.');
     }, 15000);
     try {
-      const crowded = profile.crowded ? '&crowded=1' : '';
-      const endpoint = record
-        ? `/api/canteens/${record.canteenId}/count/frame?target=${record.target}${crowded}`
-        : `/api/camera-test/count?mode=${live ? 'live' : 'photo'}${crowded}`;
-      const headers = record?.token ? { Authorization: 'Bearer ' + record.token } : {};
-      const response = await fetch(endpoint, {
-        method: 'POST', body, signal, headers, mode: 'same-origin', redirect: 'error', credentials: 'omit',
-      });
+      const response = await sendCameraFrame({ record, live, crowded: profile.crowded, jpeg, signal });
       if (!response.ok) {
         const detail = await response.json().then(r => r.detail).catch(() => null);
         if (response.status === 401) throw new Error('Сессия завершилась. Войдите снова.');

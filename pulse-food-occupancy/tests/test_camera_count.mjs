@@ -1,6 +1,29 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createLiveCountFilter, createLiveProfile } from '../app/static/camera-count.js';
+import { sendCameraFrame } from '../app/static/camera-frame.js';
+
+test('Камера сотрудника отправляет сессию только при записи в свой зал или очередь', async t => {
+  const post = t.mock.method(globalThis, 'fetch', async () => new Response('{}'));
+  const jpeg = new Blob(['frame'], { type: 'image/jpeg' });
+  const { signal } = new AbortController();
+  for (const [record, live, path, credentials] of [
+    [{ canteenId: 2, target: 'hall' }, true, '/api/canteens/2/count/frame?target=hall', 'same-origin'],
+    [{ canteenId: 2, target: 'queue' }, true, '/api/canteens/2/count/frame?target=queue', 'same-origin'],
+    [null, true, '/api/camera-test/count?mode=live', 'omit'],
+    [null, false, '/api/camera-test/count?mode=photo', 'omit'],
+  ]) {
+    await sendCameraFrame({ record, live, jpeg, signal });
+    const [url, options] = post.mock.calls.at(-1).arguments;
+    assert.equal(url, path);
+    assert.equal(options.credentials, credentials);
+    assert.equal(options.mode, 'same-origin');
+    assert.equal(options.redirect, 'error');
+    assert.equal(new Headers(options.headers).has('Authorization'), false);
+    assert.equal(options.body.get('file').type, 'image/jpeg');
+    assert.equal(options.signal, signal);
+  }
+});
 
 const sequences = [
   ['empty room', [0, 0, 0], [0, 0, 0]],

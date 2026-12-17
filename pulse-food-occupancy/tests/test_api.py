@@ -1,4 +1,5 @@
 import io
+from datetime import datetime
 from pathlib import Path
 
 from PIL import Image
@@ -154,7 +155,8 @@ def test_occupancy_boundaries_and_invalid_input(client: TestClient):
     assert bad_cap.status_code == 422
 
 
-def test_forecast_and_insufficient_data_fallback(client: TestClient):
+def test_forecast_and_insufficient_data_fallback(client: TestClient, monkeypatch):
+    monkeypatch.setattr("app.forecast.now_local", lambda: datetime.fromisoformat("2026-12-14T08:00:00+03:00"))
     # Точка #1 имеет достаточно исторических данных -> график + пик + тихое окно
     ok = client.get("/api/canteens/1/forecast?day_of_week=0")
     assert ok.status_code == 200
@@ -334,6 +336,27 @@ def _real_logs(canteen_id: int, rows: list[tuple[str, int, int, int]]) -> None:
                 "recorded_at) VALUES (?, ?, ?, ?, ?, ?, 'live_onnx', ?)",
                 (canteen_id, occupied, capacity, dow, minute // 60, minute % 60, stamp),
             )
+
+
+@pytest.mark.parametrize(("when", "expected"), [
+    ("2026-12-14T12:00", "12:00"),  # начало отрезка
+    ("2026-12-14T12:07", "12:15"),  # 12:00 уже прошло
+    ("2026-12-14T12:16", None),     # остался только пик
+    ("2026-12-14T21:15", None),     # все отрезки прошли
+    ("2026-12-15T21:15", "12:00"),  # другой день недели
+])
+def test_forecast_recommends_only_available_times(client, monkeypatch, when, expected):
+    monkeypatch.setattr("app.forecast.now_local", lambda: datetime.fromisoformat(when + ":00+03:00"))
+    _real_logs(1, [("2026-12-14", 12 * 60 + m, n, 100) for m, n in [(0, 10), (15, 20), (30, 95)]] * 7)
+    data = client.get("/api/canteens/1/forecast?day_of_week=0").json()
+    assert data["has_enough_data"] and data["peak_label"] == "12:30"
+    assert [h["label"] for h in data["hours"]] == ["12:00", "12:15", "12:30"]
+    assert data["quiet_label"] == expected
+    recommended = [h["label"] for h in data["hours"] if h["is_quiet_recommended"]]
+    assert recommended == ([expected] if expected else [])
+    if expected is None:
+        assert data["quiet_hour"] is None and data["quiet_pct"] is None
+        assert data["message"]
 
 
 def test_real_measurements_replace_demo_history_and_days_weigh_equally(client: TestClient):

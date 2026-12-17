@@ -444,8 +444,9 @@ def _format_canteen_row(row: sqlite3.Row, streams: dict[int, dict], now=None) ->
     status, label, pct = compute_status(occ, cap)
     stream = streams.get(row["id"])
     age = _age(row["updated_at"], now) or 0
-    # Камера работает и шлёт кадры — данные свежие, даже если число давно не менялось.
-    stale = age > config.OCCUPANCY_STALE_SEC and not (stream and stream.get("state") == "ok")
+    # Только замер зала обновляет updated_at, даже если число людей не изменилось.
+    # Общее состояние потоков может отражать лишь работающую камеру очереди.
+    stale = age > config.OCCUPANCY_STALE_SEC
     queue_age = _age(row["queue_updated_at"], now)
     queue = row["queue"]
     if queue is None or queue_age is None or queue_age > config.QUEUE_STALE_SEC:

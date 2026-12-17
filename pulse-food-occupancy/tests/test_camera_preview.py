@@ -1,4 +1,5 @@
 import io
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -44,6 +45,37 @@ def test_preview_isolated_from_canteen_data(client):
     assert response.status_code == 200
     assert response.json() == {"count": 0, "detector": client.get("/api/health").json()["detector"], "boxes": []}
     assert snapshot() == before
+
+
+@pytest.mark.parametrize("mode", ["camera", "device"])
+def test_queue_stream_does_not_refresh_hall(client, monkeypatch, mode):
+    now = database.now_local().replace(microsecond=0)
+    monkeypatch.setattr(database, "now_local", lambda: now)
+    stream = {"state": "ok", "targets": ["queue"], "modes": [mode]}
+    monkeypatch.setattr(main.stream_manager, "snapshot", lambda: {1: stream})
+
+    database.update_canteen_occupancy(1, 12, "manual_test")
+    now += timedelta(seconds=config.OCCUPANCY_STALE_SEC + 1)
+    database.update_canteen_occupancy(1, 7, "live_test", target="queue")
+    detail = client.get("/api/canteens/1").json()
+    card = next(row for row in client.get("/api/canteens").json() if row["id"] == 1)
+    assert card == detail
+    assert card["stream_active"] and card["streams"] == ["queue"]
+    assert card["queue"] == 7 and card["queue_age_sec"] == 0
+    assert card["stale"] and card["age_sec"] == config.OCCUPANCY_STALE_SEC + 1
+
+    # При неизменном числе людей новый замер зала всё равно обновляет его время.
+    database.update_canteen_occupancy(1, 12, "live_test")
+    fresh = client.get("/api/canteens/1").json()
+    assert not fresh["stale"] and fresh["age_sec"] == 0 and fresh["queue"] == 7
+
+    # Подключённая камера ещё не означает, что от неё приходят успешные замеры.
+    stream["targets"] = ["hall", "queue"]
+    now += timedelta(seconds=config.QUEUE_STALE_SEC + 1)
+    expired_queue = client.get("/api/canteens/1").json()
+    assert expired_queue["queue"] is None and not expired_queue["stale"]
+    now += timedelta(seconds=config.OCCUPANCY_STALE_SEC)
+    assert client.get("/api/canteens/1").json()["stale"]
 
 
 @pytest.mark.parametrize("headers, expected", [
