@@ -12,9 +12,9 @@
 ## Быстрые ссылки
 
 - [Демонстрационный сайт](https://162.35.229.100/services/food)
-- [Проверка перед выпуском](RELEASE.md)
-- [Android-приложение](android/README.md)
-- [Происхождение тестовых кадров](tests/fixtures/README.md)
+- [Проверка перед выпуском](pulse-food-occupancy/RELEASE.md)
+- [Android-приложение](pulse-food-occupancy/android/README.md)
+- [Происхождение тестовых кадров](pulse-food-occupancy/tests/fixtures/README.md)
 
 Стенд использует демонстрационные меню, аккаунты и платежи. Реальные данные университета и настоящие списания не выполняются.
 
@@ -211,7 +211,7 @@ node --test tests/test_account_carts.mjs tests/test_android_orders.mjs tests/tes
 
 Приложение версии 1.1.0 открывает тот же HTTPS-сайт в WebView и использует отдельную сессию. Обновления сайта и меню доступны без новой установки APK. Нативная часть добавляет камеру, выбор файлов, обработку кнопки «Назад» и уведомления о готовности заказа.
 
-Подробные инструкции находятся в [android/README.md](android/README.md).
+Подробные инструкции находятся в [android/README.md](pulse-food-occupancy/android/README.md).
 
 Для сборки нужны JDK 17, Android SDK Platform 36 и Build Tools 35.0.0. Минимальная версия Android — API 26.
 
@@ -222,7 +222,7 @@ cd android
 
 Для подписанной сборки переменные `PULSE_ANDROID_STORE` и `PULSE_ANDROID_STORE_PASS` должны указывать на внешний ключ и пароль. Ключ подписи не хранится в репозитории.
 
-При смене адреса сервера обновите `HOST` в `android/src/main/java/ru/dinastiya/pulsefood/FoodActivity.java`, затем увеличьте `versionCode` и соберите новый APK.
+При смене адреса сервера обновите `HOST` в `pulse-food-occupancy/android/src/main/java/ru/dinastiya/pulsefood/FoodActivity.java`, затем увеличьте `versionCode` и соберите новый APK.
 
 ## API
 
@@ -279,10 +279,11 @@ pulse-food-occupancy/
 - Web Push зависит от разрешений браузера, HTTPS и фоновых ограничений Android
 - предзаказ включён только для В-78
 
-Подробные результаты проверок, известные ограничения и список материалов для выпуска собраны в [RELEASE.md](RELEASE.md).
+Подробные результаты проверок, известные ограничения и список материалов для выпуска собраны в [RELEASE.md](pulse-food-occupancy/RELEASE.md).
 
 ## Команда
 
 Проект подготовлен командой «Династия» для Кубка ИРИП РТУ МИРЭА.
 
 Внутренняя переписка, ники и закрытые материалы не входят в публичный репозиторий. Секреты и тестовые учётные данные передаются отдельно от исходного кода.
+
